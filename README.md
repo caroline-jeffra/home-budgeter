@@ -66,6 +66,46 @@ The file hash makes uploading a file safe to repeat. Manual writes get the same 
 
 Rows match exactly on the dedup key or not at all. A fuzzy match would occasionally merge two real transactions, silently and in a way that is hard to find later. An exact key plus a reported disagreement keeps every decision visible and leaves the judgment calls to a person.
 
+## Categorization rules
+
+A rule gives a category to transactions whose normalized description matches its token. Matching is deterministic: an `exact` rule must equal the description and a `contains` rule must appear in it, and when several rules match, the strongest wins (exact beats contains, then the longer token, then the rule applied more often, then the older rule). Rows that already have a category are never overwritten by a rule.
+
+Categorizing a transaction by hand teaches the system: unless the request sends `learn: false`, it saves an exact rule on that row's normalized description and categorizes the other uncategorized rows the rule matches. The response reports the `rule_id` and how many other rows (`also_categorized`) the learned rule took. Clearing a category never learns and never deletes a rule, and a row with an empty normalized description is categorized but teaches nothing. Rules also run over the new rows of every import.
+
+Each rule records the `normalizer_version` that produced its token. After a normalizer bump, `python -m app.cli backfill` rewrites the stale descriptions, re-derives each learned rule's token from its source row's raw text, then applies the rules once. A rule typed by hand, one whose source row was voided, and one whose new token would be empty keep their token, and a rule whose new token collides with another rule's keeps its old token and is reported. `python -m app.cli backfill --dry-run` writes nothing and lists, for each stale rule, its token and match count before and after, flagging rules that would stop matching anything and the collisions a real run would hit.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `PATCH /transactions/{id}/category` | Sets or clears a transaction's category by hand, learning an exact rule unless `learn` is false |
+| `POST /category-rules` | Creates a rule on the normalized form of its token |
+| `GET /category-rules` | Lists the rules, strongest first |
+| `DELETE /category-rules/{id}` | Deletes a rule; rows it already categorized keep their category |
+| `POST /category-rules/apply` | Runs every rule over the uncategorized transactions |
+
+## The monthly ritual
+
+Budgeting runs on envelopes: each month has an expected income, and every cent of it is allocated to an expense category so the allocations sum exactly to the income. A month is a budget period keyed `YYYY-MM` that moves forward only, `planned` then `active` then `closed`.
+
+1. Categorize last month's transactions and read its status.
+2. Create next month with its expected income. Allocations for recurring expense categories are copied from the latest earlier month that has any; the expected income is not, so the new month reads `balanced: false` until it is done.
+3. Set, change or remove allocations while the month is planned or active. A closed month refuses both.
+4. Activate the month. It is refused with a `422` unless the allocations sum exactly to the expected income, and activating it closes every earlier month that is still planned or active, so at most one month is active.
+5. Import mid-month and read the status again.
+
+A month must be created as a period before its status can be read; an unknown month is a `404`. The status is computed on every request from transactions by transaction date: allocated, spent and variance per envelope (a refund lowers spending), income expected, actual and variance, the uncategorized group, whether the month balances, and how many rows were excluded as transfers. Rows in a transfer category and rows on either side of a transfer match are left out of every figure. Transactions in a closed month can still be categorized, and its status reflects it.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /budget-periods` | Creates a planned month with its expected income, pre-filled with recurring allocations |
+| `GET /budget-periods` | Lists the months, earliest first |
+| `GET /budget-periods/{period}` | Reads a month with its allocations, their total and whether it balances |
+| `PATCH /budget-periods/{period}` | Changes a planned or active month's expected income |
+| `DELETE /budget-periods/{period}` | Deletes a planned month and its allocations |
+| `PUT /budget-periods/{period}/allocations/{category_id}` | Sets or changes an expense category's allocation |
+| `DELETE /budget-periods/{period}/allocations/{category_id}` | Removes an allocation |
+| `POST /budget-periods/{period}/activate` | Activates a balanced planned month and closes earlier unclosed ones |
+| `GET /budget-periods/{period}/status` | Reports envelopes, income, uncategorized rows and whether the month balances |
+
 ## Milestones
 
 Two milestones are planned, dividing API from frontend. A discarded test spike has already settled the basic product requirements, which allows for full focus on creating a full featured API to support a polished frontend later on. 
