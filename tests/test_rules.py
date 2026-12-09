@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.ingest import NORMALIZER_VERSION
 from app.models import CategorizedBy, CategoryRule, MatchType, Transaction
-from app.rules import apply_rules, best_rule, candidates, matches, precedence
+from app.rules import apply_rules, apply_rules_by_rule, best_rule, candidates, matches, precedence
 from app.void import void_batch
 from tests.factories import (
     make_account,
@@ -85,6 +85,27 @@ async def test_apply_categorizes_matching_uncategorized_rows(session: AsyncSessi
     assert (hit.category_id, hit.categorized_by) == (rule.category_id, CategorizedBy.RULE)
     assert (miss.category_id, miss.categorized_by) == (None, None)
     assert rule.times_applied == 1
+
+
+async def test_apply_reports_each_rules_own_count_and_stores_times_applied(
+    session: AsyncSession,
+) -> None:
+    heijn = await make_rule(session, match_token="albert heijn")
+    jumbo = await make_rule(session, match_token="jumbo", times_applied=5)
+    for description in ("albert heijn a", "albert heijn b", "jumbo c", "other"):
+        await make_transaction(session, description=description)
+
+    counts = await apply_rules_by_rule(session)
+
+    assert counts == {heijn.id: 2, jumbo.id: 1}
+    rows = await session.execute(
+        select(CategoryRule.id, CategoryRule.times_applied).execution_options(
+            populate_existing=True
+        )
+    )
+    stored = {rule_id: times for rule_id, times in rows}
+    assert stored == {heijn.id: 2, jumbo.id: 6}
+    assert (heijn.times_applied, jumbo.times_applied) == (2, 6)
 
 
 async def test_apply_never_overrides_an_existing_category(session: AsyncSession) -> None:

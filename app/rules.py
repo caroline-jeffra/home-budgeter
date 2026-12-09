@@ -47,14 +47,18 @@ def candidates(rules: Sequence[CategoryRule]) -> ColumnElement[bool]:
     )
 
 
-async def apply_rules(session: AsyncSession, *, import_batch_id: int | None = None) -> int:
-    """Categorize uncategorized transactions by rule, returning how many were categorized.
+async def apply_rules_by_rule(
+    session: AsyncSession, *, import_batch_id: int | None = None
+) -> Counter[int]:
+    """Categorize uncategorized transactions by rule, returning how many each rule categorized.
 
     Rows already categorized are never touched, nor are rows split across
-    categories. `import_batch_id` limits the run to one import."""
+    categories. `import_batch_id` limits the run to one import. Each rule's
+    `times_applied` is incremented in SQL and the loaded rules are refreshed."""
     rules = sorted((await session.scalars(select(CategoryRule))).all(), key=precedence)
+    applied: Counter[int] = Counter()
     if not rules:
-        return 0
+        return applied
 
     split_up = (
         select(TransactionSplit.transaction_id)
@@ -69,7 +73,6 @@ async def apply_rules(session: AsyncSession, *, import_batch_id: int | None = No
     if import_batch_id is not None:
         query = query.where(Transaction.import_batch_id == import_batch_id)
 
-    applied: Counter[int] = Counter()
     by_category: defaultdict[int, list[int]] = defaultdict(list)
     for row in (await session.scalars(query)).all():
         rule = best_rule(rules, row.description)
@@ -80,13 +83,23 @@ async def apply_rules(session: AsyncSession, *, import_batch_id: int | None = No
         applied[rule.id] += 1
         by_category[rule.category_id].append(row.id)
 
-    for rule in rules:
-        rule.times_applied += applied[rule.id]
     await session.flush()
+    for rule_id, count in applied.items():
+        await session.execute(
+            update(CategoryRule)
+            .where(CategoryRule.id == rule_id)
+            .values(times_applied=CategoryRule.times_applied + count)
+            .execution_options(synchronize_session="fetch")
+        )
     for category_id, transaction_ids in by_category.items():
         await session.execute(
             update(TransactionSplit)
             .where(TransactionSplit.transaction_id.in_(transaction_ids))
             .values(category_id=category_id)
         )
-    return sum(applied.values())
+    return applied
+
+
+async def apply_rules(session: AsyncSession, *, import_batch_id: int | None = None) -> int:
+    """Run every rule over the uncategorized transactions, returning how many were categorized."""
+    return sum((await apply_rules_by_rule(session, import_batch_id=import_batch_id)).values())
