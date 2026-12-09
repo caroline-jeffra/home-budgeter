@@ -16,7 +16,7 @@ from fastapi import (
     UploadFile,
     status,
 )
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import CursorResult, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,18 +25,20 @@ from app.auth import require_auth
 from app.continuity import chain_breaks, classify, overlap_window
 from app.db import get_session
 from app.idempotency import KeyReusedError, claim, record, request_hash
-from app.ingest import NORMALIZER_VERSION, PROFILES, import_rows, open_text
+from app.ingest import NORMALIZER_VERSION, PROFILES, import_rows, normalize_text, open_text
 from app.models import (
     Account,
     BankName,
     Card,
     CategorizedBy,
     Category,
+    CategoryRule,
     HouseholdMember,
     ImportBatch,
     Transaction,
     TransactionSplit,
 )
+from app.rules import apply_rules, precedence
 from app.schemas import (
     AccountCreate,
     AccountRead,
@@ -45,10 +47,13 @@ from app.schemas import (
     CardRead,
     CategoryCreate,
     CategoryRead,
+    CategoryRuleCreate,
+    CategoryRuleRead,
     HouseholdMemberCreate,
     HouseholdMemberRead,
     ImportResult,
     ReconciliationRead,
+    RulesApplied,
     TransactionCategorize,
     TransactionCreate,
     TransactionRead,
@@ -166,6 +171,7 @@ async def import_transactions(
             cosmetic_matches=existing.cosmetic_matches,
             real_disagreements=existing.real_disagreements,
             disagreements=None,
+            categorized=0,
         )
 
     profile = PROFILES[bank]
@@ -268,6 +274,7 @@ async def import_transactions(
     batch.skipped = summary.rows_read - summary.inserted
     batch.cosmetic_matches = summary.cosmetic
     batch.real_disagreements = len(summary.disagreements)
+    categorized = await apply_rules(session, import_batch_id=batch.id)
     await session.commit()
     return ImportResult(
         account_id=account.id,
@@ -281,6 +288,7 @@ async def import_transactions(
         cosmetic_matches=batch.cosmetic_matches,
         real_disagreements=batch.real_disagreements,
         disagreements=list(summary.disagreements),
+        categorized=categorized,
     )
 
 
@@ -318,6 +326,63 @@ async def list_categories(session: Session) -> Sequence[Category]:
     """Lists all categories, alphabetically."""
     result = await session.scalars(select(Category).order_by(Category.name))
     return result.all()
+
+
+@router.post("/category-rules", response_model=CategoryRuleRead, status_code=201)
+async def create_category_rule(payload: CategoryRuleCreate, session: Session) -> CategoryRule:
+    """Creates a rule on the normalized form of `match_token`; a duplicate is a 409."""
+    token = normalize_text(payload.match_token)
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="match_token has no words left once normalized",
+        )
+    if await session.get(Category, payload.category_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No category with id {payload.category_id}",
+        )
+    rule = CategoryRule(
+        category_id=payload.category_id, match_token=token, match_type=payload.match_type
+    )
+    session.add(rule)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"A {payload.match_type.value} rule for {token!r} already exists",
+        ) from exc
+    await session.refresh(rule)
+    return rule
+
+
+@router.get("/category-rules", response_model=list[CategoryRuleRead])
+async def list_category_rules(session: Session) -> Sequence[CategoryRule]:
+    """Lists all rules in the order they are tried, strongest first."""
+    return sorted((await session.scalars(select(CategoryRule))).all(), key=precedence)
+
+
+@router.delete("/category-rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_category_rule(rule_id: int, session: Session) -> Response:
+    """Deletes a rule. Transactions it already categorized keep their category."""
+    rule = await session.get(CategoryRule, rule_id)
+    if rule is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"No rule with id {rule_id}"
+        )
+    await session.delete(rule)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/category-rules/apply", response_model=RulesApplied)
+async def apply_category_rules(session: Session) -> RulesApplied:
+    """Runs every rule over the uncategorized transactions."""
+    categorized = await apply_rules(session)
+    await session.commit()
+    return RulesApplied(categorized=categorized)
 
 
 @router.post("/household-members", response_model=HouseholdMemberRead, status_code=201)

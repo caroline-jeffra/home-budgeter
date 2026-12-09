@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.continuity import ChainBreak
 from app.ingest import Disagreement
-from app.models import BankName, CategorizedBy, CategoryKind
+from app.models import BankName, CategorizedBy, CategoryKind, MatchType
 
 
 class AccountCreate(BaseModel):
@@ -101,6 +101,33 @@ class TransactionCreate(BaseModel):
     category_id: int | None = None
 
 
+class CategoryRuleCreate(BaseModel):
+    """Fields accepted when creating a rule. `match_token` is normalized before it is stored."""
+
+    category_id: int
+    match_token: str
+    match_type: MatchType = MatchType.CONTAINS
+
+
+class CategoryRuleRead(BaseModel):
+    """A rule as returned to the client."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    category_id: int
+    match_token: str
+    match_type: MatchType
+    times_applied: int
+    source_transaction_id: int | None
+
+
+class RulesApplied(BaseModel):
+    """How many uncategorized transactions a rule run categorized."""
+
+    categorized: int
+
+
 class TransactionCategorize(BaseModel):
     """The category to give a transaction; null clears it."""
 
@@ -139,6 +166,7 @@ class ImportResult(BaseModel):
     cosmetic_matches: int
     real_disagreements: int
     disagreements: list[Disagreement] | None
+    categorized: int
 
 
 class ReconciliationRead(BaseModel):

@@ -2,10 +2,10 @@
 
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, delete, func, select
+from sqlalchemy import CursorResult, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import ImportBatch, Transaction, TransactionSplit, TransferMatch
+from app.models import CategoryRule, ImportBatch, Transaction, TransactionSplit, TransferMatch
 
 
 async def void_batch(session: AsyncSession, batch_id: int, reason: str) -> int:
@@ -34,6 +34,12 @@ async def void_batch(session: AsyncSession, batch_id: int, reason: str) -> int:
     )
     await session.execute(
         delete(TransactionSplit).where(TransactionSplit.transaction_id.in_(batch_rows))
+    )
+    # A rule outlives the row it was confirmed against; it keeps its token.
+    await session.execute(
+        update(CategoryRule)
+        .where(CategoryRule.source_transaction_id.in_(batch_rows))
+        .values(source_transaction_id=None)
     )
     result = cast(
         CursorResult[Any],

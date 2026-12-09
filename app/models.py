@@ -55,6 +55,13 @@ class CategoryKind(enum.StrEnum):
     TRANSFER = "transfer"
 
 
+class MatchType(enum.StrEnum):
+    """How a rule's token is compared with a normalized description."""
+
+    EXACT = "exact"
+    CONTAINS = "contains"
+
+
 class BankName(enum.StrEnum):
     """Banks transactions are imported from. The value is the stored `accounts.bank_name`."""
 
@@ -270,6 +277,32 @@ class Category(Base):
         default=CategoryKind.EXPENSE,
         server_default=CategoryKind.EXPENSE.value,
     )
+
+
+class CategoryRule(Base):
+    """Gives a category to transactions whose normalized description matches a token.
+
+    `source_transaction_id` is the row the rule was confirmed against, so the
+    token can be re-derived from that row's raw text when the normalizer changes."""
+
+    __tablename__ = "category_rules"
+    __table_args__ = (UniqueConstraint("match_token", "match_type"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"))
+    match_token: Mapped[str]
+    match_type: Mapped[MatchType] = mapped_column(
+        Enum(
+            MatchType,
+            native_enum=False,
+            create_constraint=True,
+            name="match_type",
+            values_callable=lambda e: [m.value for m in e],
+        )
+    )
+    times_applied: Mapped[int] = mapped_column(default=0, server_default="0")
+    source_transaction_id: Mapped[int | None] = mapped_column(ForeignKey("transactions.id"))
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
 class TransactionSplit(Base):

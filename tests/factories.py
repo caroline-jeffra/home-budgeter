@@ -14,8 +14,10 @@ from app.models import (
     BudgetPeriod,
     Card,
     Category,
+    CategoryRule,
     HouseholdMember,
     ImportBatch,
+    MatchType,
     PeriodState,
     Statement,
     Transaction,
@@ -167,6 +169,25 @@ async def make_statement(
     session.add(statement)
     await session.flush()
     return statement
+
+
+async def make_rule(
+    session: AsyncSession, category: Category | None = None, **kwargs: Any
+) -> CategoryRule:
+    """Builds a contains rule, creating its category if absent."""
+    if category is None:
+        category = await make_category(session)
+    rule = CategoryRule(
+        **{
+            "category_id": category.id,
+            "match_token": f"merchant {next(_counter)}",
+            "match_type": MatchType.CONTAINS,
+            **kwargs,
+        }
+    )
+    session.add(rule)
+    await session.flush()
+    return rule
 
 
 async def make_split(
