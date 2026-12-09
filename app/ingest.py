@@ -1,4 +1,8 @@
-"""CSV ingestion: a lazy pipeline to parse, normalize, dedup then persist."""
+"""Ingestion: a lazy pipeline to parse, normalize, dedup then persist.
+
+Each source has its own parse step emitting `ParsedRow`s: `parse` for CSV exports
+here, PDF statements and bank API syncs in their own modules. `import_parsed`
+is the shared tail every source feeds."""
 
 import csv
 import io
@@ -15,7 +19,7 @@ from itertools import batched
 from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Account, BankName, Transaction
+from app.models import Account, BankName, Card, Transaction
 
 
 def _date_yyyymmdd(raw: str) -> date:
@@ -39,6 +43,8 @@ class ImportProfile:
     parse_date: Callable[[str], date]
     decimal_separator: str
     thousands_separator: str | None
+    card_pattern: re.Pattern[str] | None = None
+    """Finds the paying card in a description; group 1 is the card identifier."""
 
     @property
     def amount_pattern(self) -> re.Pattern[str]:
@@ -64,6 +70,8 @@ ABN_AMRO = ImportProfile(
     parse_date=_date_yyyymmdd,
     decimal_separator=".",
     thousands_separator=None,
+    # The pass number closes a card payment's description: "...,PAS410".
+    card_pattern=re.compile(r"(?<![A-Za-z])PAS(\d{3})(?!\d)"),
 )
 
 PROFILES: dict[BankName, ImportProfile] = {BankName.ABN_AMRO: ABN_AMRO}
@@ -112,7 +120,9 @@ DedupKey = tuple[date, int | None, int, int]
 
 @dataclass(frozen=True)
 class ParsedRow:
-    """One transaction parsed from a CSV, before it becomes a Transaction."""
+    """One transaction parsed from a source, before it becomes a Transaction.
+
+    `transacted_on` is None when the source gives only a booking date."""
 
     booked_on: date
     amount_cents: int
@@ -122,11 +132,21 @@ class ParsedRow:
     balance_before_cents: int | None
     line_no: int | None
     occurrence: int = 0
+    transacted_on: date | None = None
+    card_identifier: str | None = None
 
     @property
     def dedup_key(self) -> DedupKey:
         """The account-scoped part of the dedup key."""
         return (self.booked_on, self.balance_after_cents, self.amount_cents, self.occurrence)
+
+
+def find_card(raw_description: str, profile: ImportProfile) -> str | None:
+    """Return the identifier of the card that paid, if the description names one."""
+    if profile.card_pattern is None:
+        return None
+    found = profile.card_pattern.search(raw_description)
+    return None if found is None else found.group(1)
 
 
 def open_text(raw: bytes, profile: ImportProfile) -> io.TextIOWrapper:
@@ -179,6 +199,7 @@ def parse(lines: Iterable[str], profile: ImportProfile) -> Iterator[ParsedRow]:
                     else parse_cents(fields[profile.balance_before], profile)
                 ),
                 line_no=lineno,
+                card_identifier=find_card(fields[profile.description], profile),
             )
         except (ValueError, InvalidOperation) as exc:
             raise ValueError(f"line {lineno}: {exc!r} in {fields!r}") from exc
@@ -316,7 +337,7 @@ async def import_rows(
     import_batch_id: int,
     batch_size: int = 500,
 ) -> ImportSummary:
-    """Import transactions for one account, returning the number inserted."""
+    """Import one account's CSV export lines, parsed with the account's bank profile."""
     profile = PROFILES[BankName(account.bank_name)]
 
     if profile.balance_after is None:
@@ -325,13 +346,32 @@ async def import_rows(
             "(content hash + occurrence) is designed but not built."
         )
 
+    return await import_parsed(session, account, parse(lines, profile), import_batch_id, batch_size)
+
+
+async def import_parsed(
+    session: AsyncSession,
+    account: Account,
+    rows: Iterator[ParsedRow],
+    import_batch_id: int,
+    batch_size: int = 500,
+) -> ImportSummary:
+    """Normalize, dedup and persist parsed rows from any source. No rows is not an error.
+
+    A row naming a card the account has links to it; an unknown card's
+    identifier is stored so the row can be linked when the card is added."""
+    cards: dict[str, int] = {
+        identifier: card_id
+        for identifier, card_id in await session.execute(
+            select(Card.identifier, Card.id).where(Card.account_id == account.id)
+        )
+    }
+
     rows_read = 0
     inserted = 0
     cosmetic = 0
     disagreements: list[Disagreement] = []
-    for chunk in batched(
-        assign_occurrences(normalize(parse(lines, profile))), batch_size, strict=False
-    ):
+    for chunk in batched(assign_occurrences(normalize(rows)), batch_size, strict=False):
         rows_read += len(chunk)
         stored = await stored_descriptions(session, account.id, [row.dedup_key for row in chunk])
         for row in chunk:
@@ -356,6 +396,11 @@ async def import_rows(
                 Transaction(
                     account_id=account.id,
                     booked_on=row.booked_on,
+                    transacted_on=row.transacted_on or row.booked_on,
+                    card_identifier=row.card_identifier,
+                    card_id=(
+                        None if row.card_identifier is None else cards.get(row.card_identifier)
+                    ),
                     amount_cents=row.amount_cents,
                     balance_before_cents=row.balance_before_cents,
                     balance_after_cents=row.balance_after_cents,
