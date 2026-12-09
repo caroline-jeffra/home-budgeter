@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.continuity import ChainBreak
 from app.ingest import Disagreement
@@ -47,6 +47,48 @@ class CategoryRead(BaseModel):
     is_recurring: bool
 
 
+class HouseholdMemberCreate(BaseModel):
+    """Fields accepted when creating a household member."""
+
+    name: str = Field(min_length=1)
+
+
+class HouseholdMemberRead(BaseModel):
+    """A household member as returned to the client."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+
+
+class CardCreate(BaseModel):
+    """Fields accepted when adding a card to an account.
+
+    `identifier` is the digits the bank prints on each row: the pass number
+    for ABN AMRO, the last four digits for ICS."""
+
+    identifier: str = Field(pattern=r"^\d{3,4}$")
+    household_member_id: int
+
+
+class CardRead(BaseModel):
+    """A card as returned to the client."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    account_id: int
+    household_member_id: int
+    identifier: str
+
+
+class CardCreated(CardRead):
+    """A new card, with how many already-imported rows it was linked to."""
+
+    linked_transactions: int
+
+
 class TransactionCreate(BaseModel):
     """Fields accepted when creating a transaction."""
 
@@ -66,9 +108,12 @@ class TransactionRead(BaseModel):
     account_id: int
     category_id: int | None
     booked_on: date
+    transacted_on: date
     amount_cents: int
     description: str
     raw_description: str
+    card_identifier: str | None
+    card_id: int | None
 
 
 class ImportResult(BaseModel):

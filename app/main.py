@@ -17,7 +17,7 @@ from fastapi import (
     status,
 )
 from fastapi.responses import JSONResponse
-from sqlalchemy import func, select, text
+from sqlalchemy import CursorResult, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,12 +26,26 @@ from app.continuity import chain_breaks, classify, overlap_window
 from app.db import get_session
 from app.idempotency import KeyReusedError, claim, record, request_hash
 from app.ingest import NORMALIZER_VERSION, PROFILES, import_rows, open_text
-from app.models import Account, BankName, Category, ImportBatch, Transaction, TransactionSplit
+from app.models import (
+    Account,
+    BankName,
+    Card,
+    Category,
+    HouseholdMember,
+    ImportBatch,
+    Transaction,
+    TransactionSplit,
+)
 from app.schemas import (
     AccountCreate,
     AccountRead,
+    CardCreate,
+    CardCreated,
+    CardRead,
     CategoryCreate,
     CategoryRead,
+    HouseholdMemberCreate,
+    HouseholdMemberRead,
     ImportResult,
     ReconciliationRead,
     TransactionCreate,
@@ -301,6 +315,88 @@ async def create_category(payload: CategoryCreate, session: Session) -> Category
 async def list_categories(session: Session) -> Sequence[Category]:
     """Lists all categories, alphabetically."""
     result = await session.scalars(select(Category).order_by(Category.name))
+    return result.all()
+
+
+@router.post("/household-members", response_model=HouseholdMemberRead, status_code=201)
+async def create_household_member(
+    payload: HouseholdMemberCreate, session: Session
+) -> HouseholdMember:
+    """Creates a household member. The name is unique; a duplicate is a 409."""
+    member = HouseholdMember(**payload.model_dump())
+    session.add(member)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Household member name already exists",
+        ) from exc
+    await session.refresh(member)
+    return member
+
+
+@router.get("/household-members", response_model=list[HouseholdMemberRead])
+async def list_household_members(session: Session) -> Sequence[HouseholdMember]:
+    """Lists all household members, alphabetically."""
+    result = await session.scalars(select(HouseholdMember).order_by(HouseholdMember.name))
+    return result.all()
+
+
+@router.post("/accounts/{account_id}/cards", response_model=CardCreated, status_code=201)
+async def create_card(account_id: int, payload: CardCreate, session: Session) -> CardCreated:
+    """Adds a card to an account and links the rows already imported with its identifier."""
+    if await session.get(Account, account_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"No account with id {account_id}"
+        )
+    if await session.get(HouseholdMember, payload.household_member_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No household member with id {payload.household_member_id}",
+        )
+
+    card = Card(account_id=account_id, **payload.model_dump())
+    session.add(card)
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Account {account_id} already has a card {payload.identifier}",
+        ) from exc
+    linked: CursorResult[tuple[()]] = await session.execute(  # type: ignore[assignment]
+        update(Transaction)
+        .where(
+            Transaction.account_id == account_id,
+            Transaction.card_identifier == card.identifier,
+            Transaction.card_id.is_(None),
+        )
+        .values(card_id=card.id)
+    )
+    created = CardCreated(
+        id=card.id,
+        account_id=card.account_id,
+        household_member_id=card.household_member_id,
+        identifier=card.identifier,
+        linked_transactions=linked.rowcount,
+    )
+    await session.commit()
+    return created
+
+
+@router.get("/accounts/{account_id}/cards", response_model=list[CardRead])
+async def list_cards(account_id: int, session: Session) -> Sequence[Card]:
+    """Lists an account's cards by identifier. An unknown account is a 404."""
+    if await session.get(Account, account_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"No account with id {account_id}"
+        )
+    result = await session.scalars(
+        select(Card).where(Card.account_id == account_id).order_by(Card.identifier)
+    )
     return result.all()
 
 
