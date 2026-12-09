@@ -218,6 +218,12 @@ class BudgetPeriodDetail(BudgetPeriodRead):
     balanced: bool
 
 
+class BudgetPeriodActivated(BudgetPeriodDetail):
+    """An activated period, with the keys of the earlier periods its activation closed."""
+
+    closed_periods: list[str]
+
+
 class ImportResult(BaseModel):
     """The outcome of a CSV import."""
 

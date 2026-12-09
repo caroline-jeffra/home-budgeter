@@ -1,12 +1,12 @@
 """Budget periods: lookups, lifecycle rules and the totals a period reports."""
 
 from fastapi import HTTPException, status
-from sqlalchemy import BigInteger, Integer, delete, func, insert, literal, select
+from sqlalchemy import BigInteger, Integer, delete, func, insert, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import BudgetAllocation, BudgetPeriod, Category, CategoryKind, PeriodState
-from app.schemas import AllocationRead, BudgetPeriodDetail
+from app.schemas import AllocationRead, BudgetPeriodActivated, BudgetPeriodDetail
 
 
 async def get_period(session: AsyncSession, key: str, *, lock: bool = False) -> BudgetPeriod:
@@ -170,3 +170,84 @@ async def remove_allocation(session: AsyncSession, key: str, category_id: int) -
         )
     require_open(period)
     await session.execute(delete(BudgetAllocation).where(BudgetAllocation.id == existing))
+
+
+async def activate_period(session: AsyncSession, key: str) -> BudgetPeriodActivated:
+    """Make a planned period the active one, closing every earlier planned or active period.
+
+    The target and every earlier unclosed period are locked first, in id order. Refused with a
+    404 for an unknown period, a 409 unless the period is planned and later than every active
+    or closed period, and a 422 unless its allocations sum exactly to its expected income, in
+    which case nothing changes. Then two ordered statements run: close the earlier periods,
+    then activate the target."""
+    target = await session.scalar(
+        select(BudgetPeriod)
+        .where(BudgetPeriod.period == key)
+        .execution_options(populate_existing=True)
+    )
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No budget period {key}")
+    locked = (
+        await session.scalars(
+            select(BudgetPeriod)
+            .where(
+                or_(
+                    BudgetPeriod.period == key,
+                    (BudgetPeriod.period < key) & (BudgetPeriod.state != PeriodState.CLOSED),
+                )
+            )
+            .order_by(BudgetPeriod.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).all()
+    if target.state is not PeriodState.PLANNED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Budget period {key} is {target.state.value}; only a planned one can be activated"
+            ),
+        )
+    later = await session.scalar(
+        select(BudgetPeriod.period)
+        .where(
+            BudgetPeriod.period > key,
+            BudgetPeriod.state.in_([PeriodState.ACTIVE, PeriodState.CLOSED]),
+        )
+        .limit(1)
+    )
+    if later is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Budget period {later} is already active or closed, and is later than {key}",
+        )
+    allocated = await allocated_total(session, target)
+    if allocated != target.expected_income_cents:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "message": "Allocations must sum exactly to the expected income",
+                "expected_income_cents": target.expected_income_cents,
+                "allocated_cents": allocated,
+                "difference_cents": target.expected_income_cents - allocated,
+            },
+        )
+
+    earlier = [period for period in locked if period.id != target.id]
+    closed = sorted(period.period for period in earlier)
+    await session.execute(
+        update(BudgetPeriod)
+        .where(BudgetPeriod.id.in_([period.id for period in earlier]))
+        .values(state=PeriodState.CLOSED)
+        .execution_options(synchronize_session=False)
+    )
+    await session.execute(
+        update(BudgetPeriod)
+        .where(BudgetPeriod.id == target.id)
+        .values(state=PeriodState.ACTIVE)
+        .execution_options(synchronize_session=False)
+    )
+    for period in locked:
+        await session.refresh(period)
+    detail = await read_period(session, target)
+    return BudgetPeriodActivated(**detail.model_dump(), closed_periods=closed)

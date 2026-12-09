@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import require_auth
 from app.budget import (
+    activate_period,
     get_period,
     prefill_allocations,
     read_period,
@@ -57,6 +58,7 @@ from app.schemas import (
     AccountRead,
     AllocationRead,
     AllocationSet,
+    BudgetPeriodActivated,
     BudgetPeriodCreate,
     BudgetPeriodDetail,
     BudgetPeriodRead,
@@ -717,3 +719,11 @@ async def delete_allocation(period: PeriodPath, category_id: int, session: Sessi
     await remove_allocation(session, period, category_id)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/budget-periods/{period}/activate", response_model=BudgetPeriodActivated)
+async def activate_budget_period(period: PeriodPath, session: Session) -> BudgetPeriodActivated:
+    """Activates a balanced planned period and closes every earlier unclosed one."""
+    activated = await activate_period(session, period)
+    await session.commit()
+    return activated
