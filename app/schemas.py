@@ -1,12 +1,13 @@
 """Pydantic schemas for request and response bodies."""
 
 from datetime import date
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from app.continuity import ChainBreak
 from app.ingest import Disagreement
-from app.models import BankName, CategorizedBy, CategoryKind, MatchType
+from app.models import BankName, CategorizedBy, CategoryKind, MatchType, PeriodState
 
 
 class AccountCreate(BaseModel):
@@ -164,6 +165,51 @@ class TransactionCategorized(TransactionRead):
 
     rule_id: int | None
     also_categorized: int
+
+
+PERIOD_PATTERN = r"^[0-9]{4}-(0[1-9]|1[0-2])$"
+PeriodKey = Annotated[str, StringConstraints(pattern=PERIOD_PATTERN)]
+
+
+class BudgetPeriodCreate(BaseModel):
+    """Fields accepted when creating a budget period; `period` is a `YYYY-MM` key."""
+
+    period: PeriodKey
+    expected_income_cents: int = 0
+
+
+class BudgetPeriodUpdate(BaseModel):
+    """The expected income to set on a budget period."""
+
+    expected_income_cents: int
+
+
+class BudgetPeriodRead(BaseModel):
+    """A budget period as returned to the client."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    period: str
+    state: PeriodState
+    expected_income_cents: int
+
+
+class AllocationRead(BaseModel):
+    """What one category is allocated in a period."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    category_id: int
+    allocated_cents: int
+
+
+class BudgetPeriodDetail(BudgetPeriodRead):
+    """A period with its allocations, their total, and whether they sum to expected income."""
+
+    allocations: list[AllocationRead]
+    allocated_total_cents: int
+    balanced: bool
 
 
 class ImportResult(BaseModel):

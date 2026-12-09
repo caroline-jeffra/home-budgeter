@@ -12,6 +12,7 @@ from fastapi import (
     File,
     Header,
     HTTPException,
+    Path,
     Query,
     UploadFile,
     status,
@@ -22,6 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import require_auth
+from app.budget import get_period, read_period, require_non_negative, require_open
 from app.continuity import chain_breaks, classify, overlap_window
 from app.db import get_session
 from app.idempotency import KeyReusedError, claim, record, request_hash
@@ -29,19 +31,26 @@ from app.ingest import NORMALIZER_VERSION, PROFILES, import_rows, normalize_text
 from app.models import (
     Account,
     BankName,
+    BudgetPeriod,
     Card,
     CategorizedBy,
     Category,
     CategoryRule,
     HouseholdMember,
     ImportBatch,
+    PeriodState,
     Transaction,
     TransactionSplit,
 )
 from app.rules import apply_rules, apply_rules_by_rule, learn_rule, precedence
 from app.schemas import (
+    PERIOD_PATTERN,
     AccountCreate,
     AccountRead,
+    BudgetPeriodCreate,
+    BudgetPeriodDetail,
+    BudgetPeriodRead,
+    BudgetPeriodUpdate,
     CardCreate,
     CardCreated,
     CardRead,
@@ -67,6 +76,7 @@ router = APIRouter(dependencies=[Depends(require_auth)])
 app.include_router(router)
 
 Session = Annotated[AsyncSession, Depends(get_session)]
+PeriodPath = Annotated[str, Path(pattern=PERIOD_PATTERN)]
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
@@ -596,3 +606,80 @@ async def list_transactions(
     query = query.order_by(Transaction.booked_on.desc(), Transaction.id.desc()).limit(limit)
     result = await session.scalars(query)
     return result.all()
+
+
+@router.post("/budget-periods", response_model=BudgetPeriodDetail, status_code=201)
+async def create_budget_period(payload: BudgetPeriodCreate, session: Session) -> BudgetPeriodDetail:
+    """Creates a planned budget period. A duplicate period is a 409, a negative income a 422."""
+    duplicate = await session.scalar(
+        select(BudgetPeriod.id).where(BudgetPeriod.period == payload.period)
+    )
+    if duplicate is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Budget period {payload.period} already exists",
+        )
+    require_non_negative(payload.expected_income_cents)
+    period = BudgetPeriod(
+        period=payload.period,
+        expected_income_cents=payload.expected_income_cents,
+        state=PeriodState.PLANNED,
+    )
+    session.add(period)
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Budget period {payload.period} already exists",
+        ) from exc
+    detail = await read_period(session, period)
+    await session.commit()
+    return detail
+
+
+@router.get("/budget-periods", response_model=list[BudgetPeriodRead])
+async def list_budget_periods(session: Session) -> Sequence[BudgetPeriod]:
+    """Lists every budget period, earliest month first."""
+    result = await session.scalars(
+        select(BudgetPeriod).order_by(BudgetPeriod.period).execution_options(populate_existing=True)
+    )
+    return result.all()
+
+
+@router.get("/budget-periods/{period}", response_model=BudgetPeriodDetail)
+async def read_budget_period(period: PeriodPath, session: Session) -> BudgetPeriodDetail:
+    """Reads a period with its allocations, their total and whether it balances."""
+    return await read_period(session, await get_period(session, period))
+
+
+@router.patch("/budget-periods/{period}", response_model=BudgetPeriodDetail)
+async def update_budget_period(
+    period: PeriodPath, payload: BudgetPeriodUpdate, session: Session
+) -> BudgetPeriodDetail:
+    """Changes a period's expected income while it is planned or active."""
+    found = await get_period(session, period, lock=True)
+    require_open(found)
+    require_non_negative(payload.expected_income_cents)
+    found.expected_income_cents = payload.expected_income_cents
+    await session.flush()
+    detail = await read_period(session, found)
+    await session.commit()
+    return detail
+
+
+@router.delete("/budget-periods/{period}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_budget_period(period: PeriodPath, session: Session) -> Response:
+    """Deletes a planned period and its allocations; an active or closed one is a 409."""
+    found = await get_period(session, period, lock=True)
+    if found.state is not PeriodState.PLANNED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Budget period {period} is {found.state.value}; only a planned one can be deleted"
+            ),
+        )
+    await session.delete(found)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
