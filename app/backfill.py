@@ -6,7 +6,8 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ingest import NORMALIZER_VERSION, normalize_text
-from app.models import Transaction
+from app.models import CategoryRule, MatchType, Transaction
+from app.rules import apply_rules
 
 _STALE = Transaction.normalizer_version < NORMALIZER_VERSION
 
@@ -72,3 +73,102 @@ async def backfill_batch(session: AsyncSession, *, limit: int) -> int:
         ],
     )
     return len(rows)
+
+
+@dataclass(frozen=True)
+class RuleRederivation:
+    """What re-derivation does to one rule below the current normalizer version.
+
+    `wanted` is the token the normalizer makes of the source row's raw text, or the
+    stored token when the rule has no source or the result is empty. `after` is the
+    token the rule carries once stamped: `wanted`, unless it collides with another
+    rule's token, in which case the rule keeps `before`."""
+
+    rule_id: int
+    match_type: MatchType
+    before: str
+    wanted: str
+    after: str
+    collision: bool
+
+
+@dataclass(frozen=True)
+class RederiveResult:
+    """The outcome of re-deriving rules: each rule touched, and rows the apply run categorized."""
+
+    rules: list[RuleRederivation]
+    categorized: int
+
+    @property
+    def collisions(self) -> list[RuleRederivation]:
+        """The rules that kept their old token because the new one was taken."""
+        return [change for change in self.rules if change.collision]
+
+
+async def plan_rederivation(session: AsyncSession) -> list[RuleRederivation]:
+    """Work out, in id order, what re-deriving every rule below the current version would do.
+
+    A rule with a source row takes `normalize_text(source.raw_description)` as its token. A
+    rule without one, or whose re-derived token is empty, keeps its token. A re-derived token
+    equal to any other rule's token of the same match type, as stored or as assigned earlier in
+    the plan, is a collision: the rule keeps its old token. Writes nothing."""
+    stale = (
+        await session.scalars(
+            select(CategoryRule)
+            .where(CategoryRule.normalizer_version < NORMALIZER_VERSION)
+            .order_by(CategoryRule.id)
+            .execution_options(populate_existing=True)
+        )
+    ).all()
+    if not stale:
+        return []
+
+    taken = {
+        (token, match_type): rule_id
+        for rule_id, token, match_type in await session.execute(
+            select(CategoryRule.id, CategoryRule.match_token, CategoryRule.match_type)
+        )
+    }
+    source_ids = [rule.source_transaction_id for rule in stale if rule.source_transaction_id]
+    raw_by_source = {
+        row_id: raw
+        for row_id, raw in await session.execute(
+            select(Transaction.id, Transaction.raw_description).where(
+                Transaction.id.in_(source_ids)
+            )
+        )
+    }
+
+    plan: list[RuleRederivation] = []
+    for rule in stale:
+        raw = raw_by_source.get(rule.source_transaction_id) if rule.source_transaction_id else None
+        wanted = (normalize_text(raw) if raw is not None else "") or rule.match_token
+        collision = wanted != rule.match_token and (wanted, rule.match_type) in taken
+        if wanted != rule.match_token and not collision:
+            taken[(wanted, rule.match_type)] = rule.id
+        plan.append(
+            RuleRederivation(
+                rule_id=rule.id,
+                match_type=rule.match_type,
+                before=rule.match_token,
+                wanted=wanted,
+                after=rule.match_token if collision else wanted,
+                collision=collision,
+            )
+        )
+    return plan
+
+
+async def rederive_rules(session: AsyncSession) -> RederiveResult:
+    """Re-derive every rule below the current version, stamp it, then run all rules once.
+
+    Run it after the rows are rewritten, so the apply run sees current descriptions."""
+    plan = await plan_rederivation(session)
+    for change in plan:
+        await session.execute(
+            update(CategoryRule)
+            .where(CategoryRule.id == change.rule_id)
+            .values(match_token=change.after, normalizer_version=NORMALIZER_VERSION)
+            .execution_options(synchronize_session="fetch")
+        )
+    return RederiveResult(rules=plan, categorized=await apply_rules(session))

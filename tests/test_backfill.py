@@ -5,11 +5,18 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.backfill import DescriptionChange, backfill_batch, preview_backfill
+from app.backfill import DescriptionChange, backfill_batch, preview_backfill, rederive_rules
 from app.cli import build_parser
 from app.ingest import NORMALIZER_VERSION, normalize_text
-from app.models import CategorizedBy, Transaction
-from tests.factories import make_account, make_category, make_transaction
+from app.models import CategorizedBy, CategoryRule, MatchType, Transaction
+from app.void import void_batch
+from tests.factories import (
+    make_account,
+    make_category,
+    make_import_batch,
+    make_rule,
+    make_transaction,
+)
 
 RAW = "BEA, Albert Heijn 1234 Amsterdam"
 NORMALIZED = "albert heijn amsterdam"
@@ -31,6 +38,25 @@ async def _reload(session: AsyncSession, row: Transaction) -> Transaction:
     """Rereads the row's columns from the database."""
     await session.refresh(row)
     return row
+
+
+async def _stale_rule(
+    session: AsyncSession, token: str = "old normalized text", **kwargs: Any
+) -> CategoryRule:
+    """An exact rule whose token an older normalizer produced."""
+    return await make_rule(
+        session,
+        match_token=token,
+        match_type=MatchType.EXACT,
+        normalizer_version=STALE_VERSION,
+        **kwargs,
+    )
+
+
+async def _reload_rule(session: AsyncSession, rule: CategoryRule) -> CategoryRule:
+    """Rereads the rule's columns from the database."""
+    await session.refresh(rule)
+    return rule
 
 
 def test_fixture_raw_text_normalizes_as_expected() -> None:
@@ -157,3 +183,126 @@ def test_backfill_parser_flags() -> None:
 def test_backfill_parser_rejects_a_non_positive_batch_size(size: str) -> None:
     with pytest.raises(SystemExit):
         build_parser().parse_args(["backfill", "--batch-size", size])
+
+
+async def test_rederiving_takes_a_learned_rules_token_from_its_source_row(
+    session: AsyncSession,
+) -> None:
+    source = await _stale(session)
+    rule = await _stale_rule(session, source_transaction_id=source.id)
+
+    result = await rederive_rules(session)
+
+    rule = await _reload_rule(session, rule)
+    assert (rule.match_token, rule.normalizer_version) == (NORMALIZED, NORMALIZER_VERSION)
+    assert [(c.rule_id, c.before, c.after) for c in result.rules] == [
+        (rule.id, "old normalized text", NORMALIZED)
+    ]
+    assert result.collisions == []
+
+
+async def test_rederiving_keeps_a_hand_typed_rules_token_and_stamps_it(
+    session: AsyncSession,
+) -> None:
+    rule = await _stale_rule(session, "albert heijn")
+
+    await rederive_rules(session)
+
+    rule = await _reload_rule(session, rule)
+    assert (rule.match_token, rule.normalizer_version) == ("albert heijn", NORMALIZER_VERSION)
+
+
+async def test_rederiving_keeps_the_token_of_a_rule_whose_source_batch_was_voided(
+    session: AsyncSession,
+) -> None:
+    account = await make_account(session)
+    batch = await make_import_batch(session, account)
+    source = await _stale(session, account=account, import_batch_id=batch.id)
+    rule = await _stale_rule(session, source_transaction_id=source.id)
+    await void_batch(session, batch.id, "wrong file")
+
+    await rederive_rules(session)
+
+    rule = await _reload_rule(session, rule)
+    assert rule.source_transaction_id is None
+    assert (rule.match_token, rule.normalizer_version) == (
+        "old normalized text",
+        NORMALIZER_VERSION,
+    )
+
+
+async def test_rederiving_keeps_the_token_when_the_new_one_is_empty(
+    session: AsyncSession,
+) -> None:
+    source = await _stale(session, raw="SEPA 123456")
+    rule = await _stale_rule(session, source_transaction_id=source.id)
+
+    result = await rederive_rules(session)
+
+    rule = await _reload_rule(session, rule)
+    assert (rule.match_token, rule.normalizer_version) == (
+        "old normalized text",
+        NORMALIZER_VERSION,
+    )
+    assert result.collisions == []
+
+
+async def test_a_collision_with_a_stored_rule_keeps_the_old_token_and_is_reported(
+    session: AsyncSession,
+) -> None:
+    source = await _stale(session)
+    rule = await _stale_rule(session, source_transaction_id=source.id)
+    holder = await make_rule(session, match_token=NORMALIZED, match_type=MatchType.EXACT)
+    contains = await make_rule(session, match_token=NORMALIZED)
+
+    result = await rederive_rules(session)
+
+    rule = await _reload_rule(session, rule)
+    assert (rule.match_token, rule.normalizer_version) == (
+        "old normalized text",
+        NORMALIZER_VERSION,
+    )
+    assert [(c.rule_id, c.wanted, c.after) for c in result.collisions] == [
+        (rule.id, NORMALIZED, "old normalized text")
+    ]
+    assert (await _reload_rule(session, holder)).match_token == NORMALIZED
+    assert (await _reload_rule(session, contains)).match_token == NORMALIZED
+
+
+async def test_two_rules_deriving_the_same_token_collide_on_the_second(
+    session: AsyncSession,
+) -> None:
+    first_source = await _stale(session)
+    second_source = await _stale(session)
+    first = await _stale_rule(session, "first old", source_transaction_id=first_source.id)
+    second = await _stale_rule(session, "second old", source_transaction_id=second_source.id)
+
+    result = await rederive_rules(session)
+
+    assert (await _reload_rule(session, first)).match_token == NORMALIZED
+    assert (await _reload_rule(session, second)).match_token == "second old"
+    assert [c.rule_id for c in result.collisions] == [second.id]
+
+
+async def test_rederiving_then_applies_the_rules_to_uncategorized_rows(
+    session: AsyncSession,
+) -> None:
+    source = await _stale(session)
+    rule = await _stale_rule(session, source_transaction_id=source.id)
+    waiting = await make_transaction(session, description=NORMALIZED)
+
+    result = await rederive_rules(session)
+
+    assert result.categorized == 1
+    waiting = await _reload(session, waiting)
+    assert (waiting.category_id, waiting.categorized_by) == (rule.category_id, CategorizedBy.RULE)
+
+
+async def test_rederiving_leaves_current_rules_alone(session: AsyncSession) -> None:
+    source = await make_transaction(session, raw_description=RAW, description="hand-checked")
+    rule = await make_rule(session, match_token="hand-checked", source_transaction_id=source.id)
+
+    result = await rederive_rules(session)
+
+    assert result.rules == []
+    assert (await _reload_rule(session, rule)).match_token == "hand-checked"

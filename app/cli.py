@@ -4,7 +4,7 @@ import argparse
 import asyncio
 import sys
 
-from app.backfill import BackfillPreview, backfill_batch, preview_backfill
+from app.backfill import BackfillPreview, backfill_batch, preview_backfill, rederive_rules
 from app.db import SessionLocal, engine
 from app.ingest import NORMALIZER_VERSION
 from app.void import void_batch
@@ -49,7 +49,9 @@ async def _void(batch_id: int, reason: str) -> int:
 
 
 async def _backfill(batch_size: int) -> int:
-    """Rewrites stale rows one committed batch at a time, returning the total."""
+    """Rewrites stale rows one committed batch at a time, then re-derives stale rules.
+
+    Returns the number of rows rewritten."""
     total = 0
     try:
         async with SessionLocal() as session:
@@ -57,6 +59,13 @@ async def _backfill(batch_size: int) -> int:
                 await session.commit()
                 total += rewritten
                 print(f"rewrote {total} rows")
+            result = await rederive_rules(session)
+            await session.commit()
+            print(f"re-derived {len(result.rules)} rules, {result.categorized} rows categorized")
+            for change in result.collisions:
+                print(
+                    f" rule #{change.rule_id}: {change.wanted!r} is taken, kept {change.before!r}"
+                )
         return total
     finally:
         await engine.dispose()
