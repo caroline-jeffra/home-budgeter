@@ -204,6 +204,12 @@ class AllocationRead(BaseModel):
     allocated_cents: int
 
 
+class AllocationSet(BaseModel):
+    """The amount to allocate to a category in a period."""
+
+    allocated_cents: int
+
+
 class BudgetPeriodDetail(BudgetPeriodRead):
     """A period with its allocations, their total, and whether they sum to expected income."""
 

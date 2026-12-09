@@ -27,8 +27,10 @@ from app.budget import (
     get_period,
     prefill_allocations,
     read_period,
+    remove_allocation,
     require_non_negative,
     require_open,
+    set_allocation,
 )
 from app.continuity import chain_breaks, classify, overlap_window
 from app.db import get_session
@@ -53,6 +55,8 @@ from app.schemas import (
     PERIOD_PATTERN,
     AccountCreate,
     AccountRead,
+    AllocationRead,
+    AllocationSet,
     BudgetPeriodCreate,
     BudgetPeriodDetail,
     BudgetPeriodRead,
@@ -690,5 +694,26 @@ async def delete_budget_period(period: PeriodPath, session: Session) -> Response
             ),
         )
     await session.delete(found)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.put("/budget-periods/{period}/allocations/{category_id}", response_model=AllocationRead)
+async def put_allocation(
+    period: PeriodPath, category_id: int, payload: AllocationSet, session: Session
+) -> AllocationRead:
+    """Sets or changes an expense category's allocation while the period is planned or active."""
+    allocation = await set_allocation(session, period, category_id, payload.allocated_cents)
+    await session.commit()
+    return allocation
+
+
+@router.delete(
+    "/budget-periods/{period}/allocations/{category_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_allocation(period: PeriodPath, category_id: int, session: Session) -> Response:
+    """Removes a category's allocation while the period is planned or active."""
+    await remove_allocation(session, period, category_id)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

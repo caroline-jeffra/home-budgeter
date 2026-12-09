@@ -1,7 +1,8 @@
 """Budget periods: lookups, lifecycle rules and the totals a period reports."""
 
 from fastapi import HTTPException, status
-from sqlalchemy import BigInteger, Integer, func, insert, literal, select
+from sqlalchemy import BigInteger, Integer, delete, func, insert, literal, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import BudgetAllocation, BudgetPeriod, Category, CategoryKind, PeriodState
@@ -111,3 +112,61 @@ async def read_period(session: AsyncSession, period: BudgetPeriod) -> BudgetPeri
         allocated_total_cents=total,
         balanced=total == period.expected_income_cents,
     )
+
+
+async def set_allocation(
+    session: AsyncSession, key: str, category_id: int, allocated_cents: int
+) -> AllocationRead:
+    """Set or change one expense category's allocation in a planned or active period.
+
+    Checks run before the write, in this order: unknown period 404, unknown category 404,
+    closed period 409, a category that is not an expense 422, a negative amount 422."""
+    period = await get_period(session, key, lock=True)
+    category = await session.get(Category, category_id)
+    if category is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"No category with id {category_id}"
+        )
+    require_open(period)
+    if category.kind is not CategoryKind.EXPENSE:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                "Only expense categories can be allocated; "
+                f"{category.name} is {category.kind.value}"
+            ),
+        )
+    require_non_negative(allocated_cents)
+    insertion = pg_insert(BudgetAllocation).values(
+        budget_period_id=period.id, category_id=category.id, allocated_cents=allocated_cents
+    )
+    saved = (
+        await session.execute(
+            insertion.on_conflict_do_update(
+                index_elements=[BudgetAllocation.budget_period_id, BudgetAllocation.category_id],
+                set_={"allocated_cents": insertion.excluded.allocated_cents},
+            ).returning(BudgetAllocation.category_id, BudgetAllocation.allocated_cents)
+        )
+    ).one()
+    return AllocationRead(category_id=saved.category_id, allocated_cents=saved.allocated_cents)
+
+
+async def remove_allocation(session: AsyncSession, key: str, category_id: int) -> None:
+    """Remove one category's allocation from a planned or active period.
+
+    An unknown period or a missing allocation is a 404, which comes before the 409 for a
+    closed period."""
+    period = await get_period(session, key, lock=True)
+    existing = await session.scalar(
+        select(BudgetAllocation.id).where(
+            BudgetAllocation.budget_period_id == period.id,
+            BudgetAllocation.category_id == category_id,
+        )
+    )
+    if existing is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Budget period {key} has no allocation for category {category_id}",
+        )
+    require_open(period)
+    await session.execute(delete(BudgetAllocation).where(BudgetAllocation.id == existing))
