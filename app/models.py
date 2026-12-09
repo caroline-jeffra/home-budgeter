@@ -283,10 +283,14 @@ class CategoryRule(Base):
     """Gives a category to transactions whose normalized description matches a token.
 
     `source_transaction_id` is the row the rule was confirmed against, so the
-    token can be re-derived from that row's raw text when the normalizer changes."""
+    token can be re-derived from that row's raw text when the normalizer changes.
+    `normalizer_version` is the version of the normalizer that produced the token."""
 
     __tablename__ = "category_rules"
-    __table_args__ = (UniqueConstraint("match_token", "match_type"),)
+    __table_args__ = (
+        UniqueConstraint("match_token", "match_type"),
+        CheckConstraint("match_token <> ''", name="match_token_not_empty"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"))
@@ -302,6 +306,7 @@ class CategoryRule(Base):
     )
     times_applied: Mapped[int] = mapped_column(default=0, server_default="0")
     source_transaction_id: Mapped[int | None] = mapped_column(ForeignKey("transactions.id"))
+    normalizer_version: Mapped[int]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 

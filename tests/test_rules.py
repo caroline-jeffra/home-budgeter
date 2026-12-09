@@ -5,9 +5,11 @@ import io
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.ingest import NORMALIZER_VERSION
 from app.models import CategorizedBy, CategoryRule, MatchType, Transaction
 from app.rules import apply_rules, best_rule, candidates, matches, precedence
 from app.void import void_batch
@@ -202,6 +204,27 @@ async def test_rule_create_normalizes_the_token_then_lists(
     )
     listed = await client.get("/category-rules", headers=AUTH)
     assert [rule["match_token"] for rule in listed.json()] == ["albert heijn"]
+
+
+async def test_a_rule_created_through_the_endpoint_carries_the_current_normalizer_version(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    category = await make_category(session)
+
+    created = await client.post(
+        "/category-rules",
+        json={"category_id": category.id, "match_token": "albert heijn"},
+        headers=AUTH,
+    )
+
+    rule = await session.get(CategoryRule, created.json()["id"], populate_existing=True)
+    assert rule is not None
+    assert rule.normalizer_version == NORMALIZER_VERSION
+
+
+async def test_the_database_refuses_an_empty_match_token(session: AsyncSession) -> None:
+    with pytest.raises(IntegrityError, match="match_token_not_empty"):
+        await make_rule(session, match_token="")
 
 
 async def test_rules_list_strongest_first(client: AsyncClient, session: AsyncSession) -> None:

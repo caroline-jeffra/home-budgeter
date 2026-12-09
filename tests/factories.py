@@ -182,6 +182,7 @@ async def make_rule(
             "category_id": category.id,
             "match_token": f"merchant {next(_counter)}",
             "match_type": MatchType.CONTAINS,
+            "normalizer_version": NORMALIZER_VERSION,
             **kwargs,
         }
     )

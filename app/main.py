@@ -343,7 +343,10 @@ async def create_category_rule(payload: CategoryRuleCreate, session: Session) ->
             detail=f"No category with id {payload.category_id}",
         )
     rule = CategoryRule(
-        category_id=payload.category_id, match_token=token, match_type=payload.match_type
+        category_id=payload.category_id,
+        match_token=token,
+        match_type=payload.match_type,
+        normalizer_version=NORMALIZER_VERSION,
     )
     session.add(rule)
     try:
