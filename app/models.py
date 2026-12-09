@@ -14,6 +14,7 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.engine.default import DefaultExecutionContext
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 NAMING_CONVENTION = {
@@ -47,9 +48,16 @@ class CategorizedBy(enum.StrEnum):
 
 
 class BankName(enum.StrEnum):
-    """Banks with an import profile. The value is the stored `accounts.bank_name`."""
+    """Banks transactions are imported from. The value is the stored `accounts.bank_name`."""
 
     ABN_AMRO = "abn_amro"
+    ICS = "ics"
+
+
+def _booked_on(context: DefaultExecutionContext) -> date:
+    """Default a transaction date to the row's booking date."""
+    booked_on: date = context.get_current_parameters()["booked_on"]  # type: ignore[no-untyped-call]
+    return booked_on
 
 
 class BudgetPeriod(Base):
@@ -96,6 +104,32 @@ class Account(Base):
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 
 
+class HouseholdMember(Base):
+    """A person in the household. Members never log in; they only own cards."""
+
+    __tablename__ = "household_members"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(unique=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class Card(Base):
+    """A payment card on an account, attributing its transactions to a member.
+
+    `identifier` is what the bank prints on each row: the pass number for
+    ABN AMRO (`410`), the last four digits for ICS."""
+
+    __tablename__ = "cards"
+    __table_args__ = (UniqueConstraint("account_id", "identifier"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    household_member_id: Mapped[int] = mapped_column(ForeignKey("household_members.id"))
+    identifier: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
 class ImportBatch(Base):
     """One batch of transactions from a bank or credit card imported in a single CSV."""
 
@@ -131,6 +165,27 @@ class ImportBatch(Base):
     void_reason: Mapped[str | None]
 
 
+class Statement(Base):
+    """One card statement, imported once per account by its sequence number.
+
+    Amounts are stored as printed: totals are unsigned, balances are signed
+    with a negative amount owed."""
+
+    __tablename__ = "statements"
+    __table_args__ = (UniqueConstraint("account_id", "volgnummer"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    import_batch_id: Mapped[int] = mapped_column(ForeignKey("import_batches.id"))
+    volgnummer: Mapped[int]
+    statement_date: Mapped[date]
+    previous_balance_cents: Mapped[int] = mapped_column(BigInteger)
+    payments_total_cents: Mapped[int] = mapped_column(BigInteger)
+    spending_total_cents: Mapped[int] = mapped_column(BigInteger)
+    new_balance_cents: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
 class IdempotencyKey(Base):
     """A client-supplied Idempotency-Key and the response saved for it."""
 
@@ -144,7 +199,11 @@ class IdempotencyKey(Base):
 
 
 class Transaction(Base):
-    """One transaction derived from a bank or credit card CSV import."""
+    """One transaction from a bank or credit card import.
+
+    `transacted_on` is the date budgeting uses: the purchase date for card
+    rows, the booking date otherwise. `card_identifier` is kept even when no
+    `Card` matches it yet, so adding the card later can link the row."""
 
     __tablename__ = "transactions"
     __table_args__ = (
@@ -157,6 +216,9 @@ class Transaction(Base):
     account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
     category_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id"))
     booked_on: Mapped[date]
+    transacted_on: Mapped[date] = mapped_column(default=_booked_on)
+    card_identifier: Mapped[str | None]
+    card_id: Mapped[int | None] = mapped_column(ForeignKey("cards.id"))
     amount_cents: Mapped[int] = mapped_column(BigInteger)
     balance_before_cents: Mapped[int | None] = mapped_column(BigInteger)
     balance_after_cents: Mapped[int | None] = mapped_column(BigInteger)

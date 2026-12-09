@@ -114,6 +114,13 @@ async def import_transactions(
             detail=f"No account with id {account_id}",
         )
 
+    bank = BankName(account.bank_name)
+    if bank not in PROFILES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"{bank.value} accounts have no CSV import; they import from statements",
+        )
+
     raw = await _read_bounded(file)
 
     file_sha256 = hashlib.sha256(raw).hexdigest()
@@ -145,7 +152,7 @@ async def import_transactions(
             disagreements=None,
         )
 
-    profile = PROFILES[BankName(account.bank_name)]
+    profile = PROFILES[bank]
     try:
         lines = open_text(raw, profile)
     except UnicodeDecodeError as exc:

@@ -67,9 +67,11 @@ ABN_AMRO = ImportProfile(
 )
 
 PROFILES: dict[BankName, ImportProfile] = {BankName.ABN_AMRO: ABN_AMRO}
-if set(PROFILES) != set(BankName):
+STATEMENT_BANKS: frozenset[BankName] = frozenset({BankName.ICS})
+"""Banks imported from PDF statements, which have no CSV profile."""
+if set(PROFILES) | STATEMENT_BANKS != set(BankName) or set(PROFILES) & STATEMENT_BANKS:
     raise RuntimeError(
-        f"BankName members without an ImportProfile: {set(BankName) - set(PROFILES)}"
+        "every BankName needs exactly one of an ImportProfile or a STATEMENT_BANKS entry"
     )
 
 
