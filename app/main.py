@@ -26,6 +26,7 @@ from app.auth import require_auth
 from app.budget import (
     activate_period,
     get_period,
+    period_status,
     prefill_allocations,
     read_period,
     remove_allocation,
@@ -63,6 +64,7 @@ from app.schemas import (
     BudgetPeriodDetail,
     BudgetPeriodRead,
     BudgetPeriodUpdate,
+    BudgetStatus,
     CardCreate,
     CardCreated,
     CardRead,
@@ -727,3 +729,9 @@ async def activate_budget_period(period: PeriodPath, session: Session) -> Budget
     activated = await activate_period(session, period)
     await session.commit()
     return activated
+
+
+@router.get("/budget-periods/{period}/status", response_model=BudgetStatus)
+async def read_budget_status(period: PeriodPath, session: Session) -> BudgetStatus:
+    """Reports a month's envelopes, income, uncategorized rows and whether it balances."""
+    return await period_status(session, period)

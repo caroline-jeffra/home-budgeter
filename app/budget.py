@@ -1,12 +1,45 @@
 """Budget periods: lookups, lifecycle rules and the totals a period reports."""
 
+from datetime import date
+
 from fastapi import HTTPException, status
-from sqlalchemy import BigInteger, Integer, delete, func, insert, literal, or_, select, update
+from sqlalchemy import (
+    BigInteger,
+    ColumnElement,
+    Integer,
+    SQLColumnExpression,
+    and_,
+    case,
+    delete,
+    func,
+    insert,
+    literal,
+    not_,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import BudgetAllocation, BudgetPeriod, Category, CategoryKind, PeriodState
-from app.schemas import AllocationRead, BudgetPeriodActivated, BudgetPeriodDetail
+from app.models import (
+    BudgetAllocation,
+    BudgetPeriod,
+    Category,
+    CategoryKind,
+    PeriodState,
+    Transaction,
+    TransferMatch,
+)
+from app.schemas import (
+    AllocationRead,
+    BudgetPeriodActivated,
+    BudgetPeriodDetail,
+    BudgetStatus,
+    EnvelopeStatus,
+    IncomeStatus,
+    UncategorizedStatus,
+)
 
 
 async def get_period(session: AsyncSession, key: str, *, lock: bool = False) -> BudgetPeriod:
@@ -251,3 +284,101 @@ async def activate_period(session: AsyncSession, key: str) -> BudgetPeriodActiva
         await session.refresh(period)
     detail = await read_period(session, target)
     return BudgetPeriodActivated(**detail.model_dump(), closed_periods=closed)
+
+
+def _month_bounds(key: str) -> tuple[date, date]:
+    """The first day of a `YYYY-MM` month and of the month after it."""
+    year, month = int(key[:4]), int(key[5:])
+    following = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+    return date(year, month, 1), following
+
+
+def _cents(column: SQLColumnExpression[int]) -> ColumnElement[int]:
+    """A sum of cents as an integer: zero for no rows, never a Decimal."""
+    return func.coalesce(func.sum(column), 0).cast(BigInteger)
+
+
+async def period_status(session: AsyncSession, key: str) -> BudgetStatus:
+    """How a month stands: allocated, spent and variance per envelope, income and the rest.
+
+    A row belongs to the month its `transacted_on` falls in. Rows in a transfer-kind
+    category and rows on either side of a transfer match are left out of every figure and
+    counted once in `excluded_transfer_rows`. Computed in SQL on every call, in any state."""
+    period = await get_period(session, key)
+    start, following = _month_bounds(period.period)
+    in_month = and_(Transaction.transacted_on >= start, Transaction.transacted_on < following)
+    excluded = or_(
+        (Category.kind == CategoryKind.TRANSFER).is_(True),
+        Transaction.id.in_(select(TransferMatch.source_id)),
+        Transaction.id.in_(select(TransferMatch.destination_id)),
+    )
+    rows = Transaction.__table__.outerjoin(Category, Category.id == Transaction.category_id)
+
+    excluded_rows = await session.scalar(
+        select(func.count()).select_from(rows).where(in_month, excluded)
+    )
+    sums = (
+        await session.execute(
+            select(Category.id, Category.name, Category.kind, _cents(Transaction.amount_cents))
+            .select_from(rows)
+            .where(in_month, not_(excluded), Transaction.category_id.is_not(None))
+            .group_by(Category.id, Category.name, Category.kind)
+        )
+    ).all()
+    loose = (
+        await session.execute(
+            select(
+                func.count(),
+                _cents(case((Transaction.amount_cents > 0, Transaction.amount_cents), else_=0)),
+                _cents(case((Transaction.amount_cents < 0, -Transaction.amount_cents), else_=0)),
+            )
+            .select_from(rows)
+            .where(in_month, not_(excluded), Transaction.category_id.is_(None))
+        )
+    ).one()
+    allocations = (
+        await session.execute(
+            select(Category.id, Category.name, BudgetAllocation.allocated_cents)
+            .join(Category, Category.id == BudgetAllocation.category_id)
+            .where(BudgetAllocation.budget_period_id == period.id)
+        )
+    ).all()
+
+    envelopes: dict[int, tuple[str, int, int]] = {
+        category_id: (name, allocated, 0) for category_id, name, allocated in allocations
+    }
+    income_actual = 0
+    for category_id, name, kind, amount in sums:
+        if kind is CategoryKind.INCOME:
+            income_actual += amount
+        elif kind is CategoryKind.EXPENSE:
+            envelopes[category_id] = (name, envelopes.get(category_id, (name, 0, 0))[1], -amount)
+    total = await allocated_total(session, period)
+    return BudgetStatus(
+        period=period.period,
+        state=period.state,
+        income=IncomeStatus(
+            expected_cents=period.expected_income_cents,
+            actual_cents=income_actual,
+            variance_cents=income_actual - period.expected_income_cents,
+        ),
+        envelopes=sorted(
+            (
+                EnvelopeStatus(
+                    category_id=category_id,
+                    name=name,
+                    allocated_cents=allocated,
+                    spent_cents=spent,
+                    variance_cents=allocated - spent,
+                )
+                for category_id, (name, allocated, spent) in envelopes.items()
+            ),
+            key=lambda envelope: envelope.name,
+        ),
+        uncategorized=UncategorizedStatus(
+            count=loose[0], inflow_cents=loose[1], outflow_cents=loose[2]
+        ),
+        excluded_transfer_rows=excluded_rows or 0,
+        allocated_total_cents=total,
+        balanced=total == period.expected_income_cents,
+    )

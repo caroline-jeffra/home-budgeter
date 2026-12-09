@@ -224,6 +224,46 @@ class BudgetPeriodActivated(BudgetPeriodDetail):
     closed_periods: list[str]
 
 
+class IncomeStatus(BaseModel):
+    """Income in a month against what was expected; variance is actual minus expected."""
+
+    expected_cents: int
+    actual_cents: int
+    variance_cents: int
+
+
+class EnvelopeStatus(BaseModel):
+    """One expense category in a month. `spent_cents` is the negated sum of its rows, so a
+    refund lowers it; variance is allocated minus spent."""
+
+    category_id: int
+    name: str
+    allocated_cents: int
+    spent_cents: int
+    variance_cents: int
+
+
+class UncategorizedStatus(BaseModel):
+    """Rows in a month with no category. Both amounts are positive: money in and money out."""
+
+    count: int
+    inflow_cents: int
+    outflow_cents: int
+
+
+class BudgetStatus(BaseModel):
+    """How a month stands, computed from its transactions by transaction date."""
+
+    period: str
+    state: PeriodState
+    income: IncomeStatus
+    envelopes: list[EnvelopeStatus]
+    uncategorized: UncategorizedStatus
+    excluded_transfer_rows: int
+    allocated_total_cents: int
+    balanced: bool
+
+
 class ImportResult(BaseModel):
     """The outcome of a CSV import."""
 
