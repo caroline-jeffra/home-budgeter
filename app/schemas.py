@@ -1,12 +1,21 @@
 """Pydantic schemas for request and response bodies."""
 
 from datetime import date
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from app.continuity import ChainBreak
 from app.ingest import Disagreement
-from app.models import BankName
+from app.models import BankName, CategorizedBy, CategoryKind, MatchType, PeriodState
+
+MAX_ID = 2**31 - 1
+MAX_CENTS = 2**63 - 1
+
+Id = Annotated[int, Field(ge=1, le=MAX_ID)]
+"""A row id: anything outside the database's integer range can match nothing."""
+Cents = Annotated[int, Field(ge=-MAX_CENTS, le=MAX_CENTS)]
+"""An amount in cents that fits the database's bigint columns."""
 
 
 class AccountCreate(BaseModel):
@@ -32,8 +41,9 @@ class CategoryCreate(BaseModel):
     """Fields accepted when creating a category."""
 
     name: str
-    parent_id: int | None = None
+    parent_id: Id | None = None
     is_recurring: bool = False
+    kind: CategoryKind = CategoryKind.EXPENSE
 
 
 class CategoryRead(BaseModel):
@@ -43,18 +53,98 @@ class CategoryRead(BaseModel):
 
     id: int
     name: str
-    parent_id: int | None
+    parent_id: Id | None
     is_recurring: bool
+    kind: CategoryKind
+
+
+class HouseholdMemberCreate(BaseModel):
+    """Fields accepted when creating a household member."""
+
+    name: str = Field(min_length=1)
+
+
+class HouseholdMemberRead(BaseModel):
+    """A household member as returned to the client."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+
+
+class CardCreate(BaseModel):
+    """Fields accepted when adding a card to an account.
+
+    `identifier` is the digits the bank prints on each row: the pass number
+    for ABN AMRO, the last four digits for ICS."""
+
+    identifier: str = Field(pattern=r"^\d{3,4}$")
+    household_member_id: Id
+
+
+class CardRead(BaseModel):
+    """A card as returned to the client."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    account_id: Id
+    household_member_id: Id
+    identifier: str
+
+
+class CardCreated(CardRead):
+    """A new card, with how many already-imported rows it was linked to."""
+
+    linked_transactions: int
 
 
 class TransactionCreate(BaseModel):
     """Fields accepted when creating a transaction."""
 
-    account_id: int
+    account_id: Id
     booked_on: date
-    amount_cents: int
+    amount_cents: Cents
     description: str
-    category_id: int | None = None
+    category_id: Id | None = None
+
+
+class CategoryRuleCreate(BaseModel):
+    """Fields accepted when creating a rule. `match_token` is normalized before it is stored."""
+
+    category_id: Id
+    match_token: str
+    match_type: MatchType = MatchType.CONTAINS
+
+
+class CategoryRuleRead(BaseModel):
+    """A rule as returned to the client."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    category_id: Id
+    match_token: str
+    match_type: MatchType
+    times_applied: int
+    source_transaction_id: int | None
+
+
+class RulesApplied(BaseModel):
+    """How many uncategorized transactions a rule run categorized."""
+
+    categorized: int
+
+
+class TransactionCategorize(BaseModel):
+    """The category to give a transaction; null clears it.
+
+    With a category, `learn` (default true) also saves an exact rule on the
+    row's normalized description and applies the rules to the other rows."""
+
+    category_id: Id | None
+    learn: bool = True
 
 
 class TransactionRead(BaseModel):
@@ -63,18 +153,130 @@ class TransactionRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    account_id: int
-    category_id: int | None
+    account_id: Id
+    category_id: Id | None
+    categorized_by: CategorizedBy | None
     booked_on: date
-    amount_cents: int
+    transacted_on: date
+    amount_cents: Cents
     description: str
     raw_description: str
+    card_identifier: str | None
+    card_id: int | None
+
+
+class TransactionCategorized(TransactionRead):
+    """A categorized transaction, with the rule it taught and how many other rows that rule took.
+
+    `rule_id` is null when nothing was learned; `also_categorized` counts only the
+    rows the learned rule categorized in that run."""
+
+    rule_id: int | None
+    also_categorized: int
+
+
+# Years 1900-2199: every key maps to a real calendar month, and so does the month after it.
+PERIOD_PATTERN = r"^(19|20|21)[0-9]{2}-(0[1-9]|1[0-2])$"
+PeriodKey = Annotated[str, StringConstraints(pattern=PERIOD_PATTERN)]
+
+
+class BudgetPeriodCreate(BaseModel):
+    """Fields accepted when creating a budget period; `period` is a `YYYY-MM` key."""
+
+    period: PeriodKey
+    expected_income_cents: Cents = 0
+
+
+class BudgetPeriodUpdate(BaseModel):
+    """The expected income to set on a budget period."""
+
+    expected_income_cents: Cents
+
+
+class BudgetPeriodRead(BaseModel):
+    """A budget period as returned to the client."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    period: str
+    state: PeriodState
+    expected_income_cents: Cents
+
+
+class AllocationRead(BaseModel):
+    """What one category is allocated in a period."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    category_id: Id
+    allocated_cents: Cents
+
+
+class AllocationSet(BaseModel):
+    """The amount to allocate to a category in a period."""
+
+    allocated_cents: Cents
+
+
+class BudgetPeriodDetail(BudgetPeriodRead):
+    """A period with its allocations, their total, and whether they sum to expected income."""
+
+    allocations: list[AllocationRead]
+    allocated_total_cents: int
+    balanced: bool
+
+
+class BudgetPeriodActivated(BudgetPeriodDetail):
+    """An activated period, with the keys of the earlier periods its activation closed."""
+
+    closed_periods: list[str]
+
+
+class IncomeStatus(BaseModel):
+    """Income in a month against what was expected; variance is actual minus expected."""
+
+    expected_cents: int
+    actual_cents: int
+    variance_cents: int
+
+
+class EnvelopeStatus(BaseModel):
+    """One expense category in a month. `spent_cents` is the negated sum of its rows, so a
+    refund lowers it; variance is allocated minus spent."""
+
+    category_id: Id
+    name: str
+    allocated_cents: Cents
+    spent_cents: int
+    variance_cents: int
+
+
+class UncategorizedStatus(BaseModel):
+    """Rows in a month with no category. Both amounts are positive: money in and money out."""
+
+    count: int
+    inflow_cents: int
+    outflow_cents: int
+
+
+class BudgetStatus(BaseModel):
+    """How a month stands, computed from its transactions by transaction date."""
+
+    period: str
+    state: PeriodState
+    income: IncomeStatus
+    envelopes: list[EnvelopeStatus]
+    uncategorized: UncategorizedStatus
+    excluded_transfer_rows: int
+    allocated_total_cents: int
+    balanced: bool
 
 
 class ImportResult(BaseModel):
     """The outcome of a CSV import."""
 
-    account_id: int
+    account_id: Id
     rows_read: int
     inserted: int
     skipped: int
@@ -85,11 +287,12 @@ class ImportResult(BaseModel):
     cosmetic_matches: int
     real_disagreements: int
     disagreements: list[Disagreement] | None
+    categorized: int
 
 
 class ReconciliationRead(BaseModel):
     """An account's balance chain: whether it is continuous, and where it is not."""
 
-    account_id: int
+    account_id: Id
     continuous: bool
     gaps: list[ChainBreak]

@@ -12,28 +12,75 @@ from fastapi import (
     File,
     Header,
     HTTPException,
+    Path,
     Query,
     UploadFile,
     status,
 )
-from fastapi.responses import JSONResponse
-from sqlalchemy import func, select, text
-from sqlalchemy.exc import IntegrityError
+from fastapi.requests import Request
+from fastapi.responses import JSONResponse, Response
+from sqlalchemy import CursorResult, func, select, text, update
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import require_auth
+from app.budget import (
+    activate_period,
+    get_period,
+    period_status,
+    prefill_allocations,
+    read_period,
+    remove_allocation,
+    require_non_negative,
+    require_open,
+    set_allocation,
+)
 from app.continuity import chain_breaks, classify, overlap_window
 from app.db import get_session
 from app.idempotency import KeyReusedError, claim, record, request_hash
-from app.ingest import NORMALIZER_VERSION, PROFILES, import_rows, open_text
-from app.models import Account, BankName, Category, ImportBatch, Transaction, TransactionSplit
+from app.ingest import NORMALIZER_VERSION, PROFILES, import_rows, normalize_text, open_text
+from app.models import (
+    Account,
+    BankName,
+    BudgetPeriod,
+    Card,
+    CategorizedBy,
+    Category,
+    CategoryRule,
+    HouseholdMember,
+    ImportBatch,
+    PeriodState,
+    Transaction,
+    TransactionSplit,
+)
+from app.rules import apply_rules, apply_rules_by_rule, learn_rule, precedence
 from app.schemas import (
+    MAX_ID,
+    PERIOD_PATTERN,
     AccountCreate,
     AccountRead,
+    AllocationRead,
+    AllocationSet,
+    BudgetPeriodActivated,
+    BudgetPeriodCreate,
+    BudgetPeriodDetail,
+    BudgetPeriodRead,
+    BudgetPeriodUpdate,
+    BudgetStatus,
+    CardCreate,
+    CardCreated,
+    CardRead,
     CategoryCreate,
     CategoryRead,
+    CategoryRuleCreate,
+    CategoryRuleRead,
+    HouseholdMemberCreate,
+    HouseholdMemberRead,
     ImportResult,
     ReconciliationRead,
+    RulesApplied,
+    TransactionCategorize,
+    TransactionCategorized,
     TransactionCreate,
     TransactionRead,
 )
@@ -45,6 +92,22 @@ router = APIRouter(dependencies=[Depends(require_auth)])
 app.include_router(router)
 
 Session = Annotated[AsyncSession, Depends(get_session)]
+PeriodPath = Annotated[str, Path(pattern=PERIOD_PATTERN)]
+IdPath = Annotated[int, Path(ge=1, le=MAX_ID)]
+
+LOCK_NOT_AVAILABLE = "55P03"
+
+
+@app.exception_handler(OperationalError)
+async def lock_timeout_is_a_conflict(request: Request, exc: OperationalError) -> JSONResponse:
+    """A wait cut short by `lock_timeout` means another request holds the row: 409, not 500."""
+    if getattr(exc.orig, "sqlstate", None) != LOCK_NOT_AVAILABLE:
+        raise exc
+    return JSONResponse(
+        status_code=status.HTTP_409_CONFLICT,
+        content={"detail": "Another request is changing this data; retry in a moment."},
+    )
+
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
@@ -102,7 +165,7 @@ async def _read_bounded(file: UploadFile, limit: int | None = None) -> bytes:
     status_code=status.HTTP_200_OK,
 )
 async def import_transactions(
-    account_id: int,
+    account_id: IdPath,
     session: Session,
     file: Annotated[UploadFile, File()],
 ) -> ImportResult:
@@ -112,6 +175,13 @@ async def import_transactions(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No account with id {account_id}",
+        )
+
+    bank = BankName(account.bank_name)
+    if bank not in PROFILES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"{bank.value} accounts have no CSV import; they import from statements",
         )
 
     raw = await _read_bounded(file)
@@ -143,9 +213,10 @@ async def import_transactions(
             cosmetic_matches=existing.cosmetic_matches,
             real_disagreements=existing.real_disagreements,
             disagreements=None,
+            categorized=0,
         )
 
-    profile = PROFILES[BankName(account.bank_name)]
+    profile = PROFILES[bank]
     try:
         lines = open_text(raw, profile)
     except UnicodeDecodeError as exc:
@@ -245,6 +316,7 @@ async def import_transactions(
     batch.skipped = summary.rows_read - summary.inserted
     batch.cosmetic_matches = summary.cosmetic
     batch.real_disagreements = len(summary.disagreements)
+    categorized = await apply_rules(session, import_batch_id=batch.id)
     await session.commit()
     return ImportResult(
         account_id=account.id,
@@ -258,11 +330,12 @@ async def import_transactions(
         cosmetic_matches=batch.cosmetic_matches,
         real_disagreements=batch.real_disagreements,
         disagreements=list(summary.disagreements),
+        categorized=categorized,
     )
 
 
 @router.get("/accounts/{account_id}/reconciliation", response_model=ReconciliationRead)
-async def reconcile_account(account_id: int, session: Session) -> ReconciliationRead:
+async def reconcile_account(account_id: IdPath, session: Session) -> ReconciliationRead:
     """Every gap in an account's balance chain; conflicts are never stored."""
     if await session.get(Account, account_id) is None:
         raise HTTPException(
@@ -297,6 +370,148 @@ async def list_categories(session: Session) -> Sequence[Category]:
     return result.all()
 
 
+@router.post("/category-rules", response_model=CategoryRuleRead, status_code=201)
+async def create_category_rule(payload: CategoryRuleCreate, session: Session) -> CategoryRule:
+    """Creates a rule on the normalized form of `match_token`; a duplicate is a 409."""
+    token = normalize_text(payload.match_token)
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="match_token has no words left once normalized",
+        )
+    if await session.get(Category, payload.category_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No category with id {payload.category_id}",
+        )
+    rule = CategoryRule(
+        category_id=payload.category_id,
+        match_token=token,
+        match_type=payload.match_type,
+        normalizer_version=NORMALIZER_VERSION,
+    )
+    session.add(rule)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"A {payload.match_type.value} rule for {token!r} already exists",
+        ) from exc
+    await session.refresh(rule)
+    return rule
+
+
+@router.get("/category-rules", response_model=list[CategoryRuleRead])
+async def list_category_rules(session: Session) -> Sequence[CategoryRule]:
+    """Lists all rules in the order they are tried, strongest first."""
+    return sorted((await session.scalars(select(CategoryRule))).all(), key=precedence)
+
+
+@router.delete("/category-rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_category_rule(rule_id: IdPath, session: Session) -> Response:
+    """Deletes a rule. Transactions it already categorized keep their category."""
+    rule = await session.get(CategoryRule, rule_id)
+    if rule is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"No rule with id {rule_id}"
+        )
+    await session.delete(rule)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/category-rules/apply", response_model=RulesApplied)
+async def apply_category_rules(session: Session) -> RulesApplied:
+    """Runs every rule over the uncategorized transactions."""
+    categorized = await apply_rules(session)
+    await session.commit()
+    return RulesApplied(categorized=categorized)
+
+
+@router.post("/household-members", response_model=HouseholdMemberRead, status_code=201)
+async def create_household_member(
+    payload: HouseholdMemberCreate, session: Session
+) -> HouseholdMember:
+    """Creates a household member. The name is unique; a duplicate is a 409."""
+    member = HouseholdMember(**payload.model_dump())
+    session.add(member)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Household member name already exists",
+        ) from exc
+    await session.refresh(member)
+    return member
+
+
+@router.get("/household-members", response_model=list[HouseholdMemberRead])
+async def list_household_members(session: Session) -> Sequence[HouseholdMember]:
+    """Lists all household members, alphabetically."""
+    result = await session.scalars(select(HouseholdMember).order_by(HouseholdMember.name))
+    return result.all()
+
+
+@router.post("/accounts/{account_id}/cards", response_model=CardCreated, status_code=201)
+async def create_card(account_id: IdPath, payload: CardCreate, session: Session) -> CardCreated:
+    """Adds a card to an account and links the rows already imported with its identifier."""
+    if await session.get(Account, account_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"No account with id {account_id}"
+        )
+    if await session.get(HouseholdMember, payload.household_member_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No household member with id {payload.household_member_id}",
+        )
+
+    card = Card(account_id=account_id, **payload.model_dump())
+    session.add(card)
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Account {account_id} already has a card {payload.identifier}",
+        ) from exc
+    linked: CursorResult[tuple[()]] = await session.execute(  # type: ignore[assignment]
+        update(Transaction)
+        .where(
+            Transaction.account_id == account_id,
+            Transaction.card_identifier == card.identifier,
+            Transaction.card_id.is_(None),
+        )
+        .values(card_id=card.id)
+    )
+    created = CardCreated(
+        id=card.id,
+        account_id=card.account_id,
+        household_member_id=card.household_member_id,
+        identifier=card.identifier,
+        linked_transactions=linked.rowcount,
+    )
+    await session.commit()
+    return created
+
+
+@router.get("/accounts/{account_id}/cards", response_model=list[CardRead])
+async def list_cards(account_id: IdPath, session: Session) -> Sequence[Card]:
+    """Lists an account's cards by identifier. An unknown account is a 404."""
+    if await session.get(Account, account_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"No account with id {account_id}"
+        )
+    result = await session.scalars(
+        select(Card).where(Card.account_id == account_id).order_by(Card.identifier)
+    )
+    return result.all()
+
+
 @router.post("/transactions", response_model=TransactionRead, status_code=201)
 async def create_transaction(
     payload: TransactionCreate,
@@ -318,9 +533,11 @@ async def create_transaction(
             return JSONResponse(status_code=saved.status_code, content=saved.body)
 
     transaction = Transaction(
-        **payload.model_dump(),
+        **payload.model_dump(exclude={"description"}),
+        description=normalize_text(payload.description),
         raw_description=payload.description,
         normalizer_version=NORMALIZER_VERSION,
+        categorized_by=None if payload.category_id is None else CategorizedBy.MANUAL,
     )
     session.add(transaction)
     try:
@@ -349,10 +566,63 @@ async def create_transaction(
     return created
 
 
+@router.patch("/transactions/{transaction_id}/category", response_model=TransactionCategorized)
+async def categorize_transaction(
+    transaction_id: IdPath, payload: TransactionCategorize, session: Session
+) -> TransactionCategorized:
+    """Sets or clears a transaction's category by hand, optionally teaching an exact rule.
+
+    The row is categorized first, so no rule can claim it, then the rule is saved
+    and applied to the other uncategorized rows, all in one commit."""
+    transaction = await session.get(Transaction, transaction_id)
+    if transaction is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No transaction with id {transaction_id}",
+        )
+    if payload.category_id is not None and await session.get(Category, payload.category_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No category with id {payload.category_id}",
+        )
+    splits = (
+        await session.scalars(
+            select(TransactionSplit).where(TransactionSplit.transaction_id == transaction.id)
+        )
+    ).all()
+    if len(splits) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This transaction is split across categories; edit its splits instead",
+        )
+
+    transaction.category_id = payload.category_id
+    # A cleared row stays marked as decided by hand, so the rules leave it uncategorized.
+    transaction.categorized_by = CategorizedBy.MANUAL
+    for split in splits:
+        split.category_id = payload.category_id
+    await session.flush()
+
+    rule_id = None
+    also_categorized = 0
+    if payload.learn:
+        rule_id = await learn_rule(session, transaction)
+        if rule_id is not None:
+            applied = await apply_rules_by_rule(session)
+            also_categorized = applied[rule_id]
+    await session.commit()
+    await session.refresh(transaction)
+    return TransactionCategorized(
+        **TransactionRead.model_validate(transaction).model_dump(),
+        rule_id=rule_id,
+        also_categorized=also_categorized,
+    )
+
+
 @router.get("/transactions", response_model=list[TransactionRead])
 async def list_transactions(
     session: Session,
-    account_id: int | None = None,
+    account_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
     date_from: date | None = None,
     date_to: date | None = None,
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
@@ -369,3 +639,118 @@ async def list_transactions(
     query = query.order_by(Transaction.booked_on.desc(), Transaction.id.desc()).limit(limit)
     result = await session.scalars(query)
     return result.all()
+
+
+@router.post("/budget-periods", response_model=BudgetPeriodDetail, status_code=201)
+async def create_budget_period(payload: BudgetPeriodCreate, session: Session) -> BudgetPeriodDetail:
+    """Creates a planned budget period, pre-filled from the last month that had allocations.
+
+    A duplicate period is a 409, a negative income a 422."""
+    duplicate = await session.scalar(
+        select(BudgetPeriod.id).where(BudgetPeriod.period == payload.period)
+    )
+    if duplicate is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Budget period {payload.period} already exists",
+        )
+    require_non_negative(payload.expected_income_cents)
+    period = BudgetPeriod(
+        period=payload.period,
+        expected_income_cents=payload.expected_income_cents,
+        state=PeriodState.PLANNED,
+    )
+    session.add(period)
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Budget period {payload.period} already exists",
+        ) from exc
+    await prefill_allocations(session, period)
+    detail = await read_period(session, period)
+    await session.commit()
+    return detail
+
+
+@router.get("/budget-periods", response_model=list[BudgetPeriodRead])
+async def list_budget_periods(session: Session) -> Sequence[BudgetPeriod]:
+    """Lists every budget period, earliest month first."""
+    result = await session.scalars(
+        select(BudgetPeriod).order_by(BudgetPeriod.period).execution_options(populate_existing=True)
+    )
+    return result.all()
+
+
+@router.get("/budget-periods/{period}", response_model=BudgetPeriodDetail)
+async def read_budget_period(period: PeriodPath, session: Session) -> BudgetPeriodDetail:
+    """Reads a period with its allocations, their total and whether it balances."""
+    return await read_period(session, await get_period(session, period))
+
+
+@router.patch("/budget-periods/{period}", response_model=BudgetPeriodDetail)
+async def update_budget_period(
+    period: PeriodPath, payload: BudgetPeriodUpdate, session: Session
+) -> BudgetPeriodDetail:
+    """Changes a period's expected income while it is planned or active."""
+    found = await get_period(session, period, lock=True)
+    require_open(found)
+    require_non_negative(payload.expected_income_cents)
+    found.expected_income_cents = payload.expected_income_cents
+    await session.flush()
+    detail = await read_period(session, found)
+    await session.commit()
+    return detail
+
+
+@router.delete("/budget-periods/{period}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_budget_period(period: PeriodPath, session: Session) -> Response:
+    """Deletes a planned period and its allocations; an active or closed one is a 409."""
+    found = await get_period(session, period, lock=True)
+    if found.state is not PeriodState.PLANNED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Budget period {period} is {found.state.value}; only a planned one can be deleted"
+            ),
+        )
+    await session.delete(found)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.put("/budget-periods/{period}/allocations/{category_id}", response_model=AllocationRead)
+async def put_allocation(
+    period: PeriodPath, category_id: IdPath, payload: AllocationSet, session: Session
+) -> AllocationRead:
+    """Sets or changes an expense category's allocation while the period is planned or active."""
+    allocation = await set_allocation(session, period, category_id, payload.allocated_cents)
+    await session.commit()
+    return allocation
+
+
+@router.delete(
+    "/budget-periods/{period}/allocations/{category_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_allocation(period: PeriodPath, category_id: IdPath, session: Session) -> Response:
+    """Removes a category's allocation while the period is planned or active."""
+    await remove_allocation(session, period, category_id)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/budget-periods/{period}/activate", response_model=BudgetPeriodActivated)
+async def activate_budget_period(period: PeriodPath, session: Session) -> BudgetPeriodActivated:
+    """Activates a balanced planned period and closes every earlier unclosed one."""
+    activated = await activate_period(session, period)
+    await session.commit()
+    return activated
+
+
+@router.get("/budget-periods/{period}/status", response_model=BudgetStatus)
+async def read_budget_status(period: PeriodPath, session: Session) -> BudgetStatus:
+    """Reports a month's envelopes, income, uncategorized rows and whether it balances."""
+    return await period_status(session, period)

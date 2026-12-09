@@ -9,11 +9,14 @@ from sqlalchemy import (
     CheckConstraint,
     Enum,
     ForeignKey,
+    Index,
     MetaData,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.engine.default import DefaultExecutionContext
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 NAMING_CONVENTION = {
@@ -46,16 +49,51 @@ class CategorizedBy(enum.StrEnum):
     RULE = "rule"
 
 
+class CategoryKind(enum.StrEnum):
+    """What a category's transactions mean for the budget."""
+
+    INCOME = "income"
+    EXPENSE = "expense"
+    TRANSFER = "transfer"
+
+
+class MatchType(enum.StrEnum):
+    """How a rule's token is compared with a normalized description."""
+
+    EXACT = "exact"
+    CONTAINS = "contains"
+
+
 class BankName(enum.StrEnum):
-    """Banks with an import profile. The value is the stored `accounts.bank_name`."""
+    """Banks transactions are imported from. The value is the stored `accounts.bank_name`."""
 
     ABN_AMRO = "abn_amro"
+    ICS = "ics"
+
+
+def _booked_on(context: DefaultExecutionContext) -> date:
+    """Default a transaction date to the row's booking date."""
+    booked_on: date = context.get_current_parameters()["booked_on"]  # type: ignore[no-untyped-call]
+    return booked_on
 
 
 class BudgetPeriod(Base):
-    """A budget period, identified by its month/year."""
+    """A budget period, identified by its month as `YYYY-MM`.
+
+    `YYYY-MM` strings sort chronologically, so "earlier" compares `period`, never `id`.
+    At most one period is active."""
 
     __tablename__ = "budget_periods"
+    __table_args__ = (
+        CheckConstraint("period ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'", name="period_format"),
+        CheckConstraint("expected_income_cents >= 0", name="expected_income_non_negative"),
+        Index(
+            "uq_budget_periods_one_active",
+            "state",
+            unique=True,
+            postgresql_where=text("state = 'active'"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     period: Mapped[str] = mapped_column(unique=True)
@@ -69,6 +107,26 @@ class BudgetPeriod(Base):
             values_callable=lambda e: [m.value for m in e],
         )
     )
+
+
+class BudgetAllocation(Base):
+    """What one expense category may spend in one budget period.
+
+    Deleting the period deletes its allocations. Only expense-kind categories are
+    allocated, which the application enforces."""
+
+    __tablename__ = "budget_allocations"
+    __table_args__ = (
+        UniqueConstraint("budget_period_id", "category_id"),
+        CheckConstraint("allocated_cents >= 0", name="allocated_non_negative"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    budget_period_id: Mapped[int] = mapped_column(
+        ForeignKey("budget_periods.id", ondelete="CASCADE")
+    )
+    category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"))
+    allocated_cents: Mapped[int] = mapped_column(BigInteger)
 
 
 class Account(Base):
@@ -94,6 +152,32 @@ class Account(Base):
     iban: Mapped[str | None] = mapped_column(unique=True)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+
+class HouseholdMember(Base):
+    """A person in the household. Members never log in; they only own cards."""
+
+    __tablename__ = "household_members"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(unique=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class Card(Base):
+    """A payment card on an account, attributing its transactions to a member.
+
+    `identifier` is what the bank prints on each row: the pass number for
+    ABN AMRO (`410`), the last four digits for ICS."""
+
+    __tablename__ = "cards"
+    __table_args__ = (UniqueConstraint("account_id", "identifier"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    household_member_id: Mapped[int] = mapped_column(ForeignKey("household_members.id"))
+    identifier: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
 class ImportBatch(Base):
@@ -131,6 +215,27 @@ class ImportBatch(Base):
     void_reason: Mapped[str | None]
 
 
+class Statement(Base):
+    """One card statement, imported once per account by its sequence number.
+
+    Amounts are stored as printed: totals are unsigned, balances are signed
+    with a negative amount owed."""
+
+    __tablename__ = "statements"
+    __table_args__ = (UniqueConstraint("account_id", "volgnummer"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    import_batch_id: Mapped[int] = mapped_column(ForeignKey("import_batches.id"))
+    volgnummer: Mapped[int]
+    statement_date: Mapped[date]
+    previous_balance_cents: Mapped[int] = mapped_column(BigInteger)
+    payments_total_cents: Mapped[int] = mapped_column(BigInteger)
+    spending_total_cents: Mapped[int] = mapped_column(BigInteger)
+    new_balance_cents: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
 class IdempotencyKey(Base):
     """A client-supplied Idempotency-Key and the response saved for it."""
 
@@ -144,7 +249,11 @@ class IdempotencyKey(Base):
 
 
 class Transaction(Base):
-    """One transaction derived from a bank or credit card CSV import."""
+    """One transaction from a bank or credit card import.
+
+    `transacted_on` is the date budgeting uses: the purchase date for card
+    rows, the booking date otherwise. `card_identifier` is kept even when no
+    `Card` matches it yet, so adding the card later can link the row."""
 
     __tablename__ = "transactions"
     __table_args__ = (
@@ -157,6 +266,9 @@ class Transaction(Base):
     account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
     category_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id"))
     booked_on: Mapped[date]
+    transacted_on: Mapped[date] = mapped_column(default=_booked_on)
+    card_identifier: Mapped[str | None]
+    card_id: Mapped[int | None] = mapped_column(ForeignKey("cards.id"))
     amount_cents: Mapped[int] = mapped_column(BigInteger)
     balance_before_cents: Mapped[int | None] = mapped_column(BigInteger)
     balance_after_cents: Mapped[int | None] = mapped_column(BigInteger)
@@ -181,7 +293,7 @@ class Transaction(Base):
 
 
 class Category(Base):
-    """A spending category."""
+    """A budget category. `kind` says whether it is income, spending or a transfer."""
 
     __tablename__ = "categories"
 
@@ -189,6 +301,48 @@ class Category(Base):
     parent_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id"))
     name: Mapped[str] = mapped_column(unique=True)
     is_recurring: Mapped[bool] = mapped_column(default=False)
+    kind: Mapped[CategoryKind] = mapped_column(
+        Enum(
+            CategoryKind,
+            native_enum=False,
+            create_constraint=True,
+            name="category_kind",
+            values_callable=lambda e: [m.value for m in e],
+        ),
+        default=CategoryKind.EXPENSE,
+        server_default=CategoryKind.EXPENSE.value,
+    )
+
+
+class CategoryRule(Base):
+    """Gives a category to transactions whose normalized description matches a token.
+
+    `source_transaction_id` is the row the rule was confirmed against, so the
+    token can be re-derived from that row's raw text when the normalizer changes.
+    `normalizer_version` is the version of the normalizer that produced the token."""
+
+    __tablename__ = "category_rules"
+    __table_args__ = (
+        UniqueConstraint("match_token", "match_type"),
+        CheckConstraint("match_token <> ''", name="match_token_not_empty"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"))
+    match_token: Mapped[str]
+    match_type: Mapped[MatchType] = mapped_column(
+        Enum(
+            MatchType,
+            native_enum=False,
+            create_constraint=True,
+            name="match_type",
+            values_callable=lambda e: [m.value for m in e],
+        )
+    )
+    times_applied: Mapped[int] = mapped_column(default=0, server_default="0")
+    source_transaction_id: Mapped[int | None] = mapped_column(ForeignKey("transactions.id"))
+    normalizer_version: Mapped[int]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
 class TransactionSplit(Base):

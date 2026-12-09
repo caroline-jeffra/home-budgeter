@@ -4,7 +4,7 @@ import argparse
 import asyncio
 import sys
 
-from app.backfill import BackfillPreview, backfill_batch, preview_backfill
+from app.backfill import BackfillPreview, backfill_batch, preview_backfill, rederive_rules
 from app.db import SessionLocal, engine
 from app.ingest import NORMALIZER_VERSION
 from app.void import void_batch
@@ -49,7 +49,9 @@ async def _void(batch_id: int, reason: str) -> int:
 
 
 async def _backfill(batch_size: int) -> int:
-    """Rewrites stale rows one committed batch at a time, returning the total."""
+    """Rewrites stale rows one committed batch at a time, then re-derives stale rules.
+
+    Returns the number of rows rewritten."""
     total = 0
     try:
         async with SessionLocal() as session:
@@ -57,6 +59,13 @@ async def _backfill(batch_size: int) -> int:
                 await session.commit()
                 total += rewritten
                 print(f"rewrote {total} rows")
+            result = await rederive_rules(session)
+            await session.commit()
+            print(f"re-derived {len(result.rules)} rules, {result.categorized} rows categorized")
+            for change in result.collisions:
+                print(
+                    f" rule #{change.rule_id}: {change.wanted!r} is taken, kept {change.before!r}"
+                )
         return total
     finally:
         await engine.dispose()
@@ -71,19 +80,35 @@ async def _preview(sample_size: int) -> BackfillPreview:
         await engine.dispose()
 
 
-def _run_backfill(dry_run: bool, batch_size: int) -> int:
-    """Runs the backfill or its dry run and prints the outcome, returning the exit code."""
-    if not dry_run:
-        total = asyncio.run(_backfill(batch_size))
-        print(f"backfill done: {total} rows now at normalizer v{NORMALIZER_VERSION}")
-        return 0
-    preview = asyncio.run(_preview(SAMPLE_SIZE))
+def _print_preview(preview: BackfillPreview) -> None:
+    """Prints a dry run: the row counts and samples, then each rule, orphans and collisions."""
     print(
         f"{preview.stale} rows below normalizer v{NORMALIZER_VERSION}, "
         f"{preview.changed} would change"
     )
     for change in preview.samples:
         print(f" #{change.transaction_id}: {change.before!r} -> {change.after!r}")
+    for rule in preview.rules:
+        print(
+            f" rule #{rule.rule_id} ({rule.match_type.value}): {rule.token_before!r} -> "
+            f"{rule.token_after!r}, matches {rule.matches_before} -> {rule.matches_after} rows"
+        )
+        if rule.orphaned:
+            print(f" rule #{rule.rule_id} would be orphaned: it would match no rows")
+        if rule.collision:
+            print(
+                f" rule #{rule.rule_id} collides: {rule.wanted!r} is taken, "
+                f"it would keep {rule.token_before!r}"
+            )
+
+
+def _run_backfill(dry_run: bool, batch_size: int) -> int:
+    """Runs the backfill or its dry run and prints the outcome, returning the exit code."""
+    if not dry_run:
+        total = asyncio.run(_backfill(batch_size))
+        print(f"backfill done: {total} rows now at normalizer v{NORMALIZER_VERSION}")
+        return 0
+    _print_preview(asyncio.run(_preview(SAMPLE_SIZE)))
     return 0
 
 
