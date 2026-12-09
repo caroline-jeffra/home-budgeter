@@ -9,6 +9,14 @@ from app.continuity import ChainBreak
 from app.ingest import Disagreement
 from app.models import BankName, CategorizedBy, CategoryKind, MatchType, PeriodState
 
+MAX_ID = 2**31 - 1
+MAX_CENTS = 2**63 - 1
+
+Id = Annotated[int, Field(ge=1, le=MAX_ID)]
+"""A row id: anything outside the database's integer range can match nothing."""
+Cents = Annotated[int, Field(ge=-MAX_CENTS, le=MAX_CENTS)]
+"""An amount in cents that fits the database's bigint columns."""
+
 
 class AccountCreate(BaseModel):
     """Fields accepted when creating an account."""
@@ -33,7 +41,7 @@ class CategoryCreate(BaseModel):
     """Fields accepted when creating a category."""
 
     name: str
-    parent_id: int | None = None
+    parent_id: Id | None = None
     is_recurring: bool = False
     kind: CategoryKind = CategoryKind.EXPENSE
 
@@ -45,7 +53,7 @@ class CategoryRead(BaseModel):
 
     id: int
     name: str
-    parent_id: int | None
+    parent_id: Id | None
     is_recurring: bool
     kind: CategoryKind
 
@@ -72,7 +80,7 @@ class CardCreate(BaseModel):
     for ABN AMRO, the last four digits for ICS."""
 
     identifier: str = Field(pattern=r"^\d{3,4}$")
-    household_member_id: int
+    household_member_id: Id
 
 
 class CardRead(BaseModel):
@@ -81,8 +89,8 @@ class CardRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    account_id: int
-    household_member_id: int
+    account_id: Id
+    household_member_id: Id
     identifier: str
 
 
@@ -95,17 +103,17 @@ class CardCreated(CardRead):
 class TransactionCreate(BaseModel):
     """Fields accepted when creating a transaction."""
 
-    account_id: int
+    account_id: Id
     booked_on: date
-    amount_cents: int
+    amount_cents: Cents
     description: str
-    category_id: int | None = None
+    category_id: Id | None = None
 
 
 class CategoryRuleCreate(BaseModel):
     """Fields accepted when creating a rule. `match_token` is normalized before it is stored."""
 
-    category_id: int
+    category_id: Id
     match_token: str
     match_type: MatchType = MatchType.CONTAINS
 
@@ -116,7 +124,7 @@ class CategoryRuleRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    category_id: int
+    category_id: Id
     match_token: str
     match_type: MatchType
     times_applied: int
@@ -135,7 +143,7 @@ class TransactionCategorize(BaseModel):
     With a category, `learn` (default true) also saves an exact rule on the
     row's normalized description and applies the rules to the other rows."""
 
-    category_id: int | None
+    category_id: Id | None
     learn: bool = True
 
 
@@ -145,12 +153,12 @@ class TransactionRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    account_id: int
-    category_id: int | None
+    account_id: Id
+    category_id: Id | None
     categorized_by: CategorizedBy | None
     booked_on: date
     transacted_on: date
-    amount_cents: int
+    amount_cents: Cents
     description: str
     raw_description: str
     card_identifier: str | None
@@ -167,7 +175,8 @@ class TransactionCategorized(TransactionRead):
     also_categorized: int
 
 
-PERIOD_PATTERN = r"^[0-9]{4}-(0[1-9]|1[0-2])$"
+# Years 1900-2199: every key maps to a real calendar month, and so does the month after it.
+PERIOD_PATTERN = r"^(19|20|21)[0-9]{2}-(0[1-9]|1[0-2])$"
 PeriodKey = Annotated[str, StringConstraints(pattern=PERIOD_PATTERN)]
 
 
@@ -175,13 +184,13 @@ class BudgetPeriodCreate(BaseModel):
     """Fields accepted when creating a budget period; `period` is a `YYYY-MM` key."""
 
     period: PeriodKey
-    expected_income_cents: int = 0
+    expected_income_cents: Cents = 0
 
 
 class BudgetPeriodUpdate(BaseModel):
     """The expected income to set on a budget period."""
 
-    expected_income_cents: int
+    expected_income_cents: Cents
 
 
 class BudgetPeriodRead(BaseModel):
@@ -192,7 +201,7 @@ class BudgetPeriodRead(BaseModel):
     id: int
     period: str
     state: PeriodState
-    expected_income_cents: int
+    expected_income_cents: Cents
 
 
 class AllocationRead(BaseModel):
@@ -200,14 +209,14 @@ class AllocationRead(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
-    category_id: int
-    allocated_cents: int
+    category_id: Id
+    allocated_cents: Cents
 
 
 class AllocationSet(BaseModel):
     """The amount to allocate to a category in a period."""
 
-    allocated_cents: int
+    allocated_cents: Cents
 
 
 class BudgetPeriodDetail(BudgetPeriodRead):
@@ -236,9 +245,9 @@ class EnvelopeStatus(BaseModel):
     """One expense category in a month. `spent_cents` is the negated sum of its rows, so a
     refund lowers it; variance is allocated minus spent."""
 
-    category_id: int
+    category_id: Id
     name: str
-    allocated_cents: int
+    allocated_cents: Cents
     spent_cents: int
     variance_cents: int
 
@@ -267,7 +276,7 @@ class BudgetStatus(BaseModel):
 class ImportResult(BaseModel):
     """The outcome of a CSV import."""
 
-    account_id: int
+    account_id: Id
     rows_read: int
     inserted: int
     skipped: int
@@ -284,6 +293,6 @@ class ImportResult(BaseModel):
 class ReconciliationRead(BaseModel):
     """An account's balance chain: whether it is continuous, and where it is not."""
 
-    account_id: int
+    account_id: Id
     continuous: bool
     gaps: list[ChainBreak]

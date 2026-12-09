@@ -62,7 +62,7 @@ async def test_categorizing_moves_the_full_amount_split_too(
     assert split.category_id == category.id
 
 
-async def test_clearing_a_category_clears_how_it_was_set(
+async def test_clearing_a_category_marks_the_row_as_decided_by_hand(
     client: AsyncClient, session: AsyncSession
 ) -> None:
     category = await make_category(session)
@@ -74,7 +74,7 @@ async def test_clearing_a_category_clears_how_it_was_set(
         f"/transactions/{row.id}/category", json={"category_id": None}, headers=AUTH
     )
 
-    assert (response.json()["category_id"], response.json()["categorized_by"]) == (None, None)
+    assert (response.json()["category_id"], response.json()["categorized_by"]) == (None, "manual")
 
 
 async def test_a_split_transaction_cannot_be_categorized_as_a_whole(

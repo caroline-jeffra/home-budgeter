@@ -120,14 +120,35 @@ This app is single-user by design via a bearer token rather than a permission mo
 
 ## Data Model
 
-Six tables:
+Thirteen tables, grouped by what they are for.
 
-- `accounts` The sources that transactions are imported from. Unique: `name` and `iban`
-- `categories` Spending buckets. Self referencing to support a hierarchy later.
-- `transactions` Belong to an account and express their amounts as an integer number of cents (not a float).
+Accounts and imports:
+
+- `accounts` The sources that transactions are imported from, each tied to a bank (`abn_amro` or `ics`). Unique: `name` and `iban`.
+- `import_batches` One uploaded file per row: its raw bytes, hash and counts. Re-uploading the same file returns the original batch; a voided batch stays as the audit record.
+- `statements` One card statement per account and sequence number, with its totals and balances. Schema only for now; statement import is not built yet.
+- `idempotency_keys` The saved response for each `Idempotency-Key` sent with a manual transaction.
+
+Transactions:
+
+- `transactions` Belong to an account and express their amounts as an integer number of cents (not a float). Each row keeps its raw description, the normalized one, a booking date and a transaction date (the date budgeting uses), and the card that paid if the bank names one. Money columns are append-only, enforced by a trigger.
 - `transaction_splits` Assigns portions of a single transaction to different categories in support of making cash withdrawals divisible and categorizable.
-- `budget_periods` A single month's income/outgoing period during which allocations are planned.
 - `transfer_matches` Links the two sides of a transfer between owned accounts.
+
+People and cards:
+
+- `household_members` The people in the household. They never log in; they only own cards.
+- `cards` A card on an account, mapping the identifier the bank prints on each row to a household member.
+
+Categorization:
+
+- `categories` Budget categories, each income, expense or transfer. Self referencing to support a hierarchy later.
+- `category_rules` Give a category to transactions whose normalized description matches a token, exactly or by containing it.
+
+Budgeting:
+
+- `budget_periods` A single month, keyed `YYYY-MM`, with its expected income and a state (planned, active or closed). At most one is active.
+- `budget_allocations` What one expense category is allocated in one month.
 
 Enum-like columns are `VARCHAR` with a CHECK constraint instead of a native Postgres enum. As a result, adding a value is a migration rather than a type alteration.
 

@@ -87,9 +87,10 @@ async def apply_rules_by_rule(
 ) -> Counter[int]:
     """Categorize uncategorized transactions by rule, returning how many each rule categorized.
 
-    Rows already categorized are never touched, nor are rows split across
-    categories. `import_batch_id` limits the run to one import. Each rule's
-    `times_applied` is incremented in SQL and the loaded rules are refreshed."""
+    Rows already categorized are never touched, nor are rows a person cleared by
+    hand, nor rows split across categories. `import_batch_id` limits the run to
+    one import. Each rule's `times_applied` is incremented in SQL and the loaded
+    rules are refreshed."""
     rules = sorted(
         (
             await session.scalars(select(CategoryRule).execution_options(populate_existing=True))
@@ -107,6 +108,7 @@ async def apply_rules_by_rule(
     )
     query = select(Transaction).where(
         Transaction.category_id.is_(None),
+        Transaction.categorized_by.is_(None),
         Transaction.id.not_in(split_up),
         candidates(rules),
     )

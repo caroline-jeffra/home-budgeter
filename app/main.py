@@ -17,9 +17,10 @@ from fastapi import (
     UploadFile,
     status,
 )
+from fastapi.requests import Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import CursorResult, func, select, text, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import require_auth
@@ -54,6 +55,7 @@ from app.models import (
 )
 from app.rules import apply_rules, apply_rules_by_rule, learn_rule, precedence
 from app.schemas import (
+    MAX_ID,
     PERIOD_PATTERN,
     AccountCreate,
     AccountRead,
@@ -91,6 +93,21 @@ app.include_router(router)
 
 Session = Annotated[AsyncSession, Depends(get_session)]
 PeriodPath = Annotated[str, Path(pattern=PERIOD_PATTERN)]
+IdPath = Annotated[int, Path(ge=1, le=MAX_ID)]
+
+LOCK_NOT_AVAILABLE = "55P03"
+
+
+@app.exception_handler(OperationalError)
+async def lock_timeout_is_a_conflict(request: Request, exc: OperationalError) -> JSONResponse:
+    """A wait cut short by `lock_timeout` means another request holds the row: 409, not 500."""
+    if getattr(exc.orig, "sqlstate", None) != LOCK_NOT_AVAILABLE:
+        raise exc
+    return JSONResponse(
+        status_code=status.HTTP_409_CONFLICT,
+        content={"detail": "Another request is changing this data; retry in a moment."},
+    )
+
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
@@ -148,7 +165,7 @@ async def _read_bounded(file: UploadFile, limit: int | None = None) -> bytes:
     status_code=status.HTTP_200_OK,
 )
 async def import_transactions(
-    account_id: int,
+    account_id: IdPath,
     session: Session,
     file: Annotated[UploadFile, File()],
 ) -> ImportResult:
@@ -318,7 +335,7 @@ async def import_transactions(
 
 
 @router.get("/accounts/{account_id}/reconciliation", response_model=ReconciliationRead)
-async def reconcile_account(account_id: int, session: Session) -> ReconciliationRead:
+async def reconcile_account(account_id: IdPath, session: Session) -> ReconciliationRead:
     """Every gap in an account's balance chain; conflicts are never stored."""
     if await session.get(Account, account_id) is None:
         raise HTTPException(
@@ -393,7 +410,7 @@ async def list_category_rules(session: Session) -> Sequence[CategoryRule]:
 
 
 @router.delete("/category-rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_category_rule(rule_id: int, session: Session) -> Response:
+async def delete_category_rule(rule_id: IdPath, session: Session) -> Response:
     """Deletes a rule. Transactions it already categorized keep their category."""
     rule = await session.get(CategoryRule, rule_id)
     if rule is None:
@@ -440,7 +457,7 @@ async def list_household_members(session: Session) -> Sequence[HouseholdMember]:
 
 
 @router.post("/accounts/{account_id}/cards", response_model=CardCreated, status_code=201)
-async def create_card(account_id: int, payload: CardCreate, session: Session) -> CardCreated:
+async def create_card(account_id: IdPath, payload: CardCreate, session: Session) -> CardCreated:
     """Adds a card to an account and links the rows already imported with its identifier."""
     if await session.get(Account, account_id) is None:
         raise HTTPException(
@@ -483,7 +500,7 @@ async def create_card(account_id: int, payload: CardCreate, session: Session) ->
 
 
 @router.get("/accounts/{account_id}/cards", response_model=list[CardRead])
-async def list_cards(account_id: int, session: Session) -> Sequence[Card]:
+async def list_cards(account_id: IdPath, session: Session) -> Sequence[Card]:
     """Lists an account's cards by identifier. An unknown account is a 404."""
     if await session.get(Account, account_id) is None:
         raise HTTPException(
@@ -516,7 +533,8 @@ async def create_transaction(
             return JSONResponse(status_code=saved.status_code, content=saved.body)
 
     transaction = Transaction(
-        **payload.model_dump(),
+        **payload.model_dump(exclude={"description"}),
+        description=normalize_text(payload.description),
         raw_description=payload.description,
         normalizer_version=NORMALIZER_VERSION,
         categorized_by=None if payload.category_id is None else CategorizedBy.MANUAL,
@@ -550,7 +568,7 @@ async def create_transaction(
 
 @router.patch("/transactions/{transaction_id}/category", response_model=TransactionCategorized)
 async def categorize_transaction(
-    transaction_id: int, payload: TransactionCategorize, session: Session
+    transaction_id: IdPath, payload: TransactionCategorize, session: Session
 ) -> TransactionCategorized:
     """Sets or clears a transaction's category by hand, optionally teaching an exact rule.
 
@@ -579,7 +597,8 @@ async def categorize_transaction(
         )
 
     transaction.category_id = payload.category_id
-    transaction.categorized_by = None if payload.category_id is None else CategorizedBy.MANUAL
+    # A cleared row stays marked as decided by hand, so the rules leave it uncategorized.
+    transaction.categorized_by = CategorizedBy.MANUAL
     for split in splits:
         split.category_id = payload.category_id
     await session.flush()
@@ -603,7 +622,7 @@ async def categorize_transaction(
 @router.get("/transactions", response_model=list[TransactionRead])
 async def list_transactions(
     session: Session,
-    account_id: int | None = None,
+    account_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
     date_from: date | None = None,
     date_to: date | None = None,
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
@@ -704,7 +723,7 @@ async def delete_budget_period(period: PeriodPath, session: Session) -> Response
 
 @router.put("/budget-periods/{period}/allocations/{category_id}", response_model=AllocationRead)
 async def put_allocation(
-    period: PeriodPath, category_id: int, payload: AllocationSet, session: Session
+    period: PeriodPath, category_id: IdPath, payload: AllocationSet, session: Session
 ) -> AllocationRead:
     """Sets or changes an expense category's allocation while the period is planned or active."""
     allocation = await set_allocation(session, period, category_id, payload.allocated_cents)
@@ -716,7 +735,7 @@ async def put_allocation(
     "/budget-periods/{period}/allocations/{category_id}",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-async def delete_allocation(period: PeriodPath, category_id: int, session: Session) -> Response:
+async def delete_allocation(period: PeriodPath, category_id: IdPath, session: Session) -> Response:
     """Removes a category's allocation while the period is planned or active."""
     await remove_allocation(session, period, category_id)
     await session.commit()
