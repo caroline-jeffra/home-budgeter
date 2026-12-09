@@ -30,6 +30,7 @@ from app.models import (
     Account,
     BankName,
     Card,
+    CategorizedBy,
     Category,
     HouseholdMember,
     ImportBatch,
@@ -48,6 +49,7 @@ from app.schemas import (
     HouseholdMemberRead,
     ImportResult,
     ReconciliationRead,
+    TransactionCategorize,
     TransactionCreate,
     TransactionRead,
 )
@@ -424,6 +426,7 @@ async def create_transaction(
         **payload.model_dump(),
         raw_description=payload.description,
         normalizer_version=NORMALIZER_VERSION,
+        categorized_by=None if payload.category_id is None else CategorizedBy.MANUAL,
     )
     session.add(transaction)
     try:
@@ -450,6 +453,42 @@ async def create_transaction(
             detail="Unknown account_id or category_id",
         ) from exc
     return created
+
+
+@router.patch("/transactions/{transaction_id}/category", response_model=TransactionRead)
+async def categorize_transaction(
+    transaction_id: int, payload: TransactionCategorize, session: Session
+) -> Transaction:
+    """Sets or clears a transaction's category by hand, keeping its full-amount split in step."""
+    transaction = await session.get(Transaction, transaction_id)
+    if transaction is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No transaction with id {transaction_id}",
+        )
+    if payload.category_id is not None and await session.get(Category, payload.category_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No category with id {payload.category_id}",
+        )
+    splits = (
+        await session.scalars(
+            select(TransactionSplit).where(TransactionSplit.transaction_id == transaction.id)
+        )
+    ).all()
+    if len(splits) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This transaction is split across categories; edit its splits instead",
+        )
+
+    transaction.category_id = payload.category_id
+    transaction.categorized_by = None if payload.category_id is None else CategorizedBy.MANUAL
+    for split in splits:
+        split.category_id = payload.category_id
+    await session.commit()
+    await session.refresh(transaction)
+    return transaction
 
 
 @router.get("/transactions", response_model=list[TransactionRead])

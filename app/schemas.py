@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.continuity import ChainBreak
 from app.ingest import Disagreement
-from app.models import BankName
+from app.models import BankName, CategorizedBy, CategoryKind
 
 
 class AccountCreate(BaseModel):
@@ -34,6 +34,7 @@ class CategoryCreate(BaseModel):
     name: str
     parent_id: int | None = None
     is_recurring: bool = False
+    kind: CategoryKind = CategoryKind.EXPENSE
 
 
 class CategoryRead(BaseModel):
@@ -45,6 +46,7 @@ class CategoryRead(BaseModel):
     name: str
     parent_id: int | None
     is_recurring: bool
+    kind: CategoryKind
 
 
 class HouseholdMemberCreate(BaseModel):
@@ -99,6 +101,12 @@ class TransactionCreate(BaseModel):
     category_id: int | None = None
 
 
+class TransactionCategorize(BaseModel):
+    """The category to give a transaction; null clears it."""
+
+    category_id: int | None
+
+
 class TransactionRead(BaseModel):
     """A transaction as returned to the client."""
 
@@ -107,6 +115,7 @@ class TransactionRead(BaseModel):
     id: int
     account_id: int
     category_id: int | None
+    categorized_by: CategorizedBy | None
     booked_on: date
     transacted_on: date
     amount_cents: int

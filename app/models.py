@@ -47,6 +47,14 @@ class CategorizedBy(enum.StrEnum):
     RULE = "rule"
 
 
+class CategoryKind(enum.StrEnum):
+    """What a category's transactions mean for the budget."""
+
+    INCOME = "income"
+    EXPENSE = "expense"
+    TRANSFER = "transfer"
+
+
 class BankName(enum.StrEnum):
     """Banks transactions are imported from. The value is the stored `accounts.bank_name`."""
 
@@ -243,7 +251,7 @@ class Transaction(Base):
 
 
 class Category(Base):
-    """A spending category."""
+    """A budget category. `kind` says whether it is income, spending or a transfer."""
 
     __tablename__ = "categories"
 
@@ -251,6 +259,17 @@ class Category(Base):
     parent_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id"))
     name: Mapped[str] = mapped_column(unique=True)
     is_recurring: Mapped[bool] = mapped_column(default=False)
+    kind: Mapped[CategoryKind] = mapped_column(
+        Enum(
+            CategoryKind,
+            native_enum=False,
+            create_constraint=True,
+            name="category_kind",
+            values_callable=lambda e: [m.value for m in e],
+        ),
+        default=CategoryKind.EXPENSE,
+        server_default=CategoryKind.EXPENSE.value,
+    )
 
 
 class TransactionSplit(Base):
