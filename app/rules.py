@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
 
 from sqlalchemy import ColumnElement, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import CategorizedBy, CategoryRule, MatchType, Transaction, TransactionSplit
@@ -47,6 +48,35 @@ def candidates(rules: Sequence[CategoryRule]) -> ColumnElement[bool]:
     )
 
 
+async def learn_rule(session: AsyncSession, transaction: Transaction) -> int | None:
+    """Save the exact rule that a hand categorization teaches, returning its id.
+
+    One `INSERT ... ON CONFLICT DO UPDATE` on the (token, type) constraint: an
+    existing exact rule for the row's normalized description is repointed to the
+    row's category and source, otherwise one is created. The token is the row's
+    stored description, so the rule takes the row's `normalizer_version`. A row
+    with no category or an empty description teaches nothing and returns None."""
+    if transaction.category_id is None or not transaction.description:
+        return None
+    insertion = insert(CategoryRule).values(
+        category_id=transaction.category_id,
+        match_token=transaction.description,
+        match_type=MatchType.EXACT,
+        source_transaction_id=transaction.id,
+        normalizer_version=transaction.normalizer_version,
+    )
+    statement = insertion.on_conflict_do_update(
+        index_elements=[CategoryRule.match_token, CategoryRule.match_type],
+        set_={
+            "category_id": insertion.excluded.category_id,
+            "source_transaction_id": insertion.excluded.source_transaction_id,
+            "normalizer_version": insertion.excluded.normalizer_version,
+        },
+    ).returning(CategoryRule.id)
+    rule_id: int = (await session.execute(statement)).scalar_one()
+    return rule_id
+
+
 async def apply_rules_by_rule(
     session: AsyncSession, *, import_batch_id: int | None = None
 ) -> Counter[int]:
@@ -55,7 +85,12 @@ async def apply_rules_by_rule(
     Rows already categorized are never touched, nor are rows split across
     categories. `import_batch_id` limits the run to one import. Each rule's
     `times_applied` is incremented in SQL and the loaded rules are refreshed."""
-    rules = sorted((await session.scalars(select(CategoryRule))).all(), key=precedence)
+    rules = sorted(
+        (
+            await session.scalars(select(CategoryRule).execution_options(populate_existing=True))
+        ).all(),
+        key=precedence,
+    )
     applied: Counter[int] = Counter()
     if not rules:
         return applied

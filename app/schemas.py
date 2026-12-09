@@ -129,9 +129,13 @@ class RulesApplied(BaseModel):
 
 
 class TransactionCategorize(BaseModel):
-    """The category to give a transaction; null clears it."""
+    """The category to give a transaction; null clears it.
+
+    With a category, `learn` (default true) also saves an exact rule on the
+    row's normalized description and applies the rules to the other rows."""
 
     category_id: int | None
+    learn: bool = True
 
 
 class TransactionRead(BaseModel):
@@ -150,6 +154,16 @@ class TransactionRead(BaseModel):
     raw_description: str
     card_identifier: str | None
     card_id: int | None
+
+
+class TransactionCategorized(TransactionRead):
+    """A categorized transaction, with the rule it taught and how many other rows that rule took.
+
+    `rule_id` is null when nothing was learned; `also_categorized` counts only the
+    rows the learned rule categorized in that run."""
+
+    rule_id: int | None
+    also_categorized: int
 
 
 class ImportResult(BaseModel):

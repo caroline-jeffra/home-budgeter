@@ -38,7 +38,7 @@ from app.models import (
     Transaction,
     TransactionSplit,
 )
-from app.rules import apply_rules, precedence
+from app.rules import apply_rules, apply_rules_by_rule, learn_rule, precedence
 from app.schemas import (
     AccountCreate,
     AccountRead,
@@ -55,6 +55,7 @@ from app.schemas import (
     ReconciliationRead,
     RulesApplied,
     TransactionCategorize,
+    TransactionCategorized,
     TransactionCreate,
     TransactionRead,
 )
@@ -523,11 +524,14 @@ async def create_transaction(
     return created
 
 
-@router.patch("/transactions/{transaction_id}/category", response_model=TransactionRead)
+@router.patch("/transactions/{transaction_id}/category", response_model=TransactionCategorized)
 async def categorize_transaction(
     transaction_id: int, payload: TransactionCategorize, session: Session
-) -> Transaction:
-    """Sets or clears a transaction's category by hand, keeping its full-amount split in step."""
+) -> TransactionCategorized:
+    """Sets or clears a transaction's category by hand, optionally teaching an exact rule.
+
+    The row is categorized first, so no rule can claim it, then the rule is saved
+    and applied to the other uncategorized rows, all in one commit."""
     transaction = await session.get(Transaction, transaction_id)
     if transaction is None:
         raise HTTPException(
@@ -554,9 +558,22 @@ async def categorize_transaction(
     transaction.categorized_by = None if payload.category_id is None else CategorizedBy.MANUAL
     for split in splits:
         split.category_id = payload.category_id
+    await session.flush()
+
+    rule_id = None
+    also_categorized = 0
+    if payload.learn:
+        rule_id = await learn_rule(session, transaction)
+        if rule_id is not None:
+            applied = await apply_rules_by_rule(session)
+            also_categorized = applied[rule_id]
     await session.commit()
     await session.refresh(transaction)
-    return transaction
+    return TransactionCategorized(
+        **TransactionRead.model_validate(transaction).model_dump(),
+        rule_id=rule_id,
+        also_categorized=also_categorized,
+    )
 
 
 @router.get("/transactions", response_model=list[TransactionRead])
