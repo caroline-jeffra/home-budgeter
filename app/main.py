@@ -23,7 +23,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import require_auth
-from app.budget import get_period, read_period, require_non_negative, require_open
+from app.budget import (
+    get_period,
+    prefill_allocations,
+    read_period,
+    require_non_negative,
+    require_open,
+)
 from app.continuity import chain_breaks, classify, overlap_window
 from app.db import get_session
 from app.idempotency import KeyReusedError, claim, record, request_hash
@@ -610,7 +616,9 @@ async def list_transactions(
 
 @router.post("/budget-periods", response_model=BudgetPeriodDetail, status_code=201)
 async def create_budget_period(payload: BudgetPeriodCreate, session: Session) -> BudgetPeriodDetail:
-    """Creates a planned budget period. A duplicate period is a 409, a negative income a 422."""
+    """Creates a planned budget period, pre-filled from the last month that had allocations.
+
+    A duplicate period is a 409, a negative income a 422."""
     duplicate = await session.scalar(
         select(BudgetPeriod.id).where(BudgetPeriod.period == payload.period)
     )
@@ -634,6 +642,7 @@ async def create_budget_period(payload: BudgetPeriodCreate, session: Session) ->
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Budget period {payload.period} already exists",
         ) from exc
+    await prefill_allocations(session, period)
     detail = await read_period(session, period)
     await session.commit()
     return detail

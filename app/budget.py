@@ -1,10 +1,10 @@
 """Budget periods: lookups, lifecycle rules and the totals a period reports."""
 
 from fastapi import HTTPException, status
-from sqlalchemy import BigInteger, func, select
+from sqlalchemy import BigInteger, Integer, func, insert, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import BudgetAllocation, BudgetPeriod, PeriodState
+from app.models import BudgetAllocation, BudgetPeriod, Category, CategoryKind, PeriodState
 from app.schemas import AllocationRead, BudgetPeriodDetail
 
 
@@ -41,6 +41,44 @@ def require_non_negative(amount_cents: int) -> None:
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Amounts cannot be negative",
         )
+
+
+async def prefill_allocations(session: AsyncSession, period: BudgetPeriod) -> int:
+    """Copy allocations into a new period from the latest earlier period that has any.
+
+    Only categories that are recurring and expense-kind at this moment are copied, so a
+    category whose flag changed since is judged by today's flag. No earlier period with
+    allocations means no pre-fill. Returns how many allocations were copied."""
+    source_id = await session.scalar(
+        select(BudgetPeriod.id)
+        .where(
+            BudgetPeriod.period < period.period,
+            select(BudgetAllocation.id)
+            .where(BudgetAllocation.budget_period_id == BudgetPeriod.id)
+            .exists(),
+        )
+        .order_by(BudgetPeriod.period.desc())
+        .limit(1)
+    )
+    if source_id is None:
+        return 0
+    copied = await session.execute(
+        insert(BudgetAllocation).from_select(
+            ["budget_period_id", "category_id", "allocated_cents"],
+            select(
+                literal(period.id, Integer),
+                BudgetAllocation.category_id,
+                BudgetAllocation.allocated_cents,
+            )
+            .join(Category, Category.id == BudgetAllocation.category_id)
+            .where(
+                BudgetAllocation.budget_period_id == source_id,
+                Category.is_recurring.is_(True),
+                Category.kind == CategoryKind.EXPENSE,
+            ),
+        )
+    )
+    return int(copied.rowcount)  # type: ignore[attr-defined]
 
 
 async def allocated_total(session: AsyncSession, period: BudgetPeriod) -> int:
