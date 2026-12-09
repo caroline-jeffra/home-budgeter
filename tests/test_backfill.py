@@ -3,10 +3,17 @@
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.backfill import DescriptionChange, backfill_batch, preview_backfill, rederive_rules
-from app.cli import build_parser
+from app.backfill import (
+    DescriptionChange,
+    RulePreview,
+    backfill_batch,
+    preview_backfill,
+    rederive_rules,
+)
+from app.cli import _print_preview, build_parser
 from app.ingest import NORMALIZER_VERSION, normalize_text
 from app.models import CategorizedBy, CategoryRule, MatchType, Transaction
 from app.void import void_batch
@@ -27,10 +34,12 @@ async def _stale(session: AsyncSession, raw: str = RAW, **kwargs: Any) -> Transa
     """A row normalized by an older version, its description out of date."""
     return await make_transaction(
         session,
-        raw_description=raw,
-        description="old normalized text",
-        normalizer_version=STALE_VERSION,
-        **kwargs,
+        **{
+            "raw_description": raw,
+            "description": "old normalized text",
+            "normalizer_version": STALE_VERSION,
+            **kwargs,
+        },
     )
 
 
@@ -306,3 +315,85 @@ async def test_rederiving_leaves_current_rules_alone(session: AsyncSession) -> N
 
     assert result.rules == []
     assert (await _reload_rule(session, rule)).match_token == "hand-checked"
+
+
+async def test_dry_run_sizes_each_stale_rule_and_flags_orphans_and_collisions(
+    session: AsyncSession, capsys: pytest.CaptureFixture[str]
+) -> None:
+    learned_source = await _stale(session)
+    await _stale(session)
+    learned = await _stale_rule(session, source_transaction_id=learned_source.id)
+    await _stale(session, raw="Something Else 5555", description="gone token")
+    orphan = await _stale_rule(session, "gone token")
+    collider_source = await _stale(session)
+    await _stale(session, raw="c old", description="c old")
+    collider = await _stale_rule(session, "c old", source_transaction_id=collider_source.id)
+    current = await make_rule(session, match_token="untouched")
+    rows_before = [
+        tuple(r)
+        for r in (
+            await session.execute(
+                select(
+                    Transaction.id, Transaction.description, Transaction.normalizer_version
+                ).order_by(Transaction.id)
+            )
+        )
+    ]
+    rules_before = [
+        tuple(r)
+        for r in (
+            await session.execute(
+                select(
+                    CategoryRule.id, CategoryRule.match_token, CategoryRule.normalizer_version
+                ).order_by(CategoryRule.id)
+            )
+        )
+    ]
+
+    preview = await preview_backfill(session, sample_size=5)
+
+    assert preview.rules == [
+        RulePreview(
+            learned.id, MatchType.EXACT, "old normalized text", NORMALIZED, NORMALIZED, 3, 3, False
+        ),
+        RulePreview(
+            orphan.id, MatchType.EXACT, "gone token", "gone token", "gone token", 1, 0, False
+        ),
+        RulePreview(collider.id, MatchType.EXACT, "c old", "c old", NORMALIZED, 1, 1, True),
+    ]
+    assert [rule.orphaned for rule in preview.rules] == [False, True, False]
+    assert current.id not in [rule.rule_id for rule in preview.rules]
+
+    _print_preview(preview)
+    lines = capsys.readouterr().out.splitlines()
+    assert f" rule #{orphan.id} would be orphaned: it would match no rows" in lines
+    assert f" rule #{collider.id} collides: {NORMALIZED!r} is taken, it would keep 'c old'" in lines
+    assert sum("orphaned" in line for line in lines) == 1
+    assert sum("collides" in line for line in lines) == 1
+
+    assert rows_before == [
+        tuple(r)
+        for r in (
+            await session.execute(
+                select(
+                    Transaction.id, Transaction.description, Transaction.normalizer_version
+                ).order_by(Transaction.id)
+            )
+        )
+    ]
+    assert rules_before == [
+        tuple(r)
+        for r in (
+            await session.execute(
+                select(
+                    CategoryRule.id, CategoryRule.match_token, CategoryRule.normalizer_version
+                ).order_by(CategoryRule.id)
+            )
+        )
+    ]
+
+
+async def test_dry_run_with_no_stale_rules_lists_no_rules(session: AsyncSession) -> None:
+    await make_rule(session)
+
+    assert (await preview_backfill(session, sample_size=5)).rules == []

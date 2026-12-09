@@ -10,11 +10,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import CategorizedBy, CategoryRule, MatchType, Transaction, TransactionSplit
 
 
+def token_matches(match_type: MatchType, token: str, description: str) -> bool:
+    """True when `description`, already normalized, satisfies a token of the given type."""
+    if match_type is MatchType.EXACT:
+        return description == token
+    return token in description
+
+
 def matches(rule: CategoryRule, description: str) -> bool:
     """True when `description`, already normalized, satisfies the rule."""
-    if rule.match_type is MatchType.EXACT:
-        return description == rule.match_token
-    return rule.match_token in description
+    return token_matches(rule.match_type, rule.match_token, description)
 
 
 def precedence(rule: CategoryRule) -> tuple[int, int, int, int]:

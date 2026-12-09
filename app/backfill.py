@@ -1,5 +1,6 @@
 """Normalizer backfill: rewrite stale descriptions from their raw text."""
 
+from collections import Counter
 from dataclasses import dataclass
 
 from sqlalchemy import select, update
@@ -7,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ingest import NORMALIZER_VERSION, normalize_text
 from app.models import CategoryRule, MatchType, Transaction
-from app.rules import apply_rules
+from app.rules import apply_rules, token_matches
 
 _STALE = Transaction.normalizer_version < NORMALIZER_VERSION
 
@@ -22,32 +23,85 @@ class DescriptionChange:
 
 
 @dataclass(frozen=True)
+class RulePreview:
+    """One stale rule in a dry run: its token and match count before and after a backfill.
+
+    `matches_before` counts stored descriptions the current token matches; `matches_after`
+    counts descriptions as today's normalizer would write them against the token the rule
+    would carry. `wanted` is the re-derived token, which differs from `token_after` only
+    on a collision."""
+
+    rule_id: int
+    match_type: MatchType
+    token_before: str
+    token_after: str
+    wanted: str
+    matches_before: int
+    matches_after: int
+    collision: bool
+
+    @property
+    def orphaned(self) -> bool:
+        """True when the rule matches some rows now and would match none after."""
+        return self.matches_before > 0 and self.matches_after == 0
+
+
+@dataclass(frozen=True)
 class BackfillPreview:
-    """What a backfill would do: stale rows, how many would change, and a few examples."""
+    """What a backfill would do: stale rows, how many would change, a few examples, the rules."""
 
     stale: int
     changed: int
     samples: list[DescriptionChange]
+    rules: list[RulePreview]
 
 
 async def preview_backfill(session: AsyncSession, *, sample_size: int) -> BackfillPreview:
-    """Count the stale rows and sample the ones whose description would change, writing nothing."""
-    stmt = (
-        select(Transaction.id, Transaction.description, Transaction.raw_description)
-        .where(_STALE)
-        .order_by(Transaction.id)
-    )
+    """Count the stale rows, sample the changes and size each stale rule's effect, writing nothing.
+
+    One streamed pass over every stored row serves both: the stale-row tallies, and each
+    rule's match count against the stored description and against what today's normalizer
+    would write."""
+    plan = await plan_rederivation(session)
+    before: Counter[int] = Counter()
+    after: Counter[int] = Counter()
+    stmt = select(
+        Transaction.id,
+        Transaction.description,
+        Transaction.raw_description,
+        Transaction.normalizer_version,
+    ).order_by(Transaction.id)
     stale = changed = 0
     samples: list[DescriptionChange] = []
-    async for row_id, before, raw in await session.stream(stmt):
+    async for row_id, stored, raw, version in await session.stream(stmt):
+        now = normalize_text(raw)
+        for change in plan:
+            if token_matches(change.match_type, change.before, stored):
+                before[change.rule_id] += 1
+            if token_matches(change.match_type, change.after, now):
+                after[change.rule_id] += 1
+        if version >= NORMALIZER_VERSION:
+            continue
         stale += 1
-        after = normalize_text(raw)
-        if after == before:
+        if now == stored:
             continue
         changed += 1
         if len(samples) < sample_size:
-            samples.append(DescriptionChange(row_id, before, after))
-    return BackfillPreview(stale, changed, samples)
+            samples.append(DescriptionChange(row_id, stored, now))
+    rules = [
+        RulePreview(
+            rule_id=change.rule_id,
+            match_type=change.match_type,
+            token_before=change.before,
+            token_after=change.after,
+            wanted=change.wanted,
+            matches_before=before[change.rule_id],
+            matches_after=after[change.rule_id],
+            collision=change.collision,
+        )
+        for change in plan
+    ]
+    return BackfillPreview(stale, changed, samples, rules)
 
 
 async def backfill_batch(session: AsyncSession, *, limit: int) -> int:

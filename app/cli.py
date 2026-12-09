@@ -80,19 +80,35 @@ async def _preview(sample_size: int) -> BackfillPreview:
         await engine.dispose()
 
 
-def _run_backfill(dry_run: bool, batch_size: int) -> int:
-    """Runs the backfill or its dry run and prints the outcome, returning the exit code."""
-    if not dry_run:
-        total = asyncio.run(_backfill(batch_size))
-        print(f"backfill done: {total} rows now at normalizer v{NORMALIZER_VERSION}")
-        return 0
-    preview = asyncio.run(_preview(SAMPLE_SIZE))
+def _print_preview(preview: BackfillPreview) -> None:
+    """Prints a dry run: the row counts and samples, then each rule, orphans and collisions."""
     print(
         f"{preview.stale} rows below normalizer v{NORMALIZER_VERSION}, "
         f"{preview.changed} would change"
     )
     for change in preview.samples:
         print(f" #{change.transaction_id}: {change.before!r} -> {change.after!r}")
+    for rule in preview.rules:
+        print(
+            f" rule #{rule.rule_id} ({rule.match_type.value}): {rule.token_before!r} -> "
+            f"{rule.token_after!r}, matches {rule.matches_before} -> {rule.matches_after} rows"
+        )
+        if rule.orphaned:
+            print(f" rule #{rule.rule_id} would be orphaned: it would match no rows")
+        if rule.collision:
+            print(
+                f" rule #{rule.rule_id} collides: {rule.wanted!r} is taken, "
+                f"it would keep {rule.token_before!r}"
+            )
+
+
+def _run_backfill(dry_run: bool, batch_size: int) -> int:
+    """Runs the backfill or its dry run and prints the outcome, returning the exit code."""
+    if not dry_run:
+        total = asyncio.run(_backfill(batch_size))
+        print(f"backfill done: {total} rows now at normalizer v{NORMALIZER_VERSION}")
+        return 0
+    _print_preview(asyncio.run(_preview(SAMPLE_SIZE)))
     return 0
 
 
