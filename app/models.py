@@ -9,9 +9,11 @@ from sqlalchemy import (
     CheckConstraint,
     Enum,
     ForeignKey,
+    Index,
     MetaData,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine.default import DefaultExecutionContext
@@ -76,9 +78,22 @@ def _booked_on(context: DefaultExecutionContext) -> date:
 
 
 class BudgetPeriod(Base):
-    """A budget period, identified by its month/year."""
+    """A budget period, identified by its month as `YYYY-MM`.
+
+    `YYYY-MM` strings sort chronologically, so "earlier" compares `period`, never `id`.
+    At most one period is active."""
 
     __tablename__ = "budget_periods"
+    __table_args__ = (
+        CheckConstraint("period ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'", name="period_format"),
+        CheckConstraint("expected_income_cents >= 0", name="expected_income_non_negative"),
+        Index(
+            "uq_budget_periods_one_active",
+            "state",
+            unique=True,
+            postgresql_where=text("state = 'active'"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     period: Mapped[str] = mapped_column(unique=True)
@@ -92,6 +107,26 @@ class BudgetPeriod(Base):
             values_callable=lambda e: [m.value for m in e],
         )
     )
+
+
+class BudgetAllocation(Base):
+    """What one expense category may spend in one budget period.
+
+    Deleting the period deletes its allocations. Only expense-kind categories are
+    allocated, which the application enforces."""
+
+    __tablename__ = "budget_allocations"
+    __table_args__ = (
+        UniqueConstraint("budget_period_id", "category_id"),
+        CheckConstraint("allocated_cents >= 0", name="allocated_non_negative"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    budget_period_id: Mapped[int] = mapped_column(
+        ForeignKey("budget_periods.id", ondelete="CASCADE")
+    )
+    category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"))
+    allocated_cents: Mapped[int] = mapped_column(BigInteger)
 
 
 class Account(Base):

@@ -11,6 +11,7 @@ from app.ingest import NORMALIZER_VERSION
 from app.models import (
     Account,
     BankName,
+    BudgetAllocation,
     BudgetPeriod,
     Card,
     Category,
@@ -59,6 +60,30 @@ async def make_budget_period(session: AsyncSession, **kwargs: Any) -> BudgetPeri
     session.add(period)
     await session.flush()
     return period
+
+
+async def make_budget_allocation(
+    session: AsyncSession,
+    period: BudgetPeriod | None = None,
+    category: Category | None = None,
+    **kwargs: Any,
+) -> BudgetAllocation:
+    """Builds an allocation, creating its period and an expense category if absent."""
+    if period is None:
+        period = await make_budget_period(session)
+    if category is None:
+        category = await make_category(session)
+    allocation = BudgetAllocation(
+        **{
+            "budget_period_id": period.id,
+            "category_id": category.id,
+            "allocated_cents": 10_000,
+            **kwargs,
+        }
+    )
+    session.add(allocation)
+    await session.flush()
+    return allocation
 
 
 async def make_transaction(
