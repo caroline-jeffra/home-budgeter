@@ -7,11 +7,13 @@ import pytest
 from alembic.config import Config
 from httpx import ASGITransport, AsyncClient
 from pytest_asyncio import fixture
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from alembic import command
 from app.db import engine, get_session
 from app.main import app
+from tests.real_commits import RealDb
 
 
 @fixture
@@ -58,3 +60,29 @@ async def session(_schema: None) -> AsyncGenerator[AsyncSession]:
         await db_session.close()
         await transaction.rollback()
         await connection.close()
+
+
+@fixture(autouse=True)
+async def _no_leftover_jobs(_schema: None) -> None:
+    """Fails loudly when an earlier test left a committed import job behind."""
+    async with engine.connect() as connection:
+        left = (await connection.execute(text("SELECT id FROM import_jobs ORDER BY id"))).all()
+    if left:
+        pytest.fail(
+            f"a previous test left committed import jobs {[row.id for row in left]}; "
+            "a real-commit test must use the `real` fixture so its rows are removed",
+            pytrace=False,
+        )
+
+
+@fixture
+async def real(_schema: None) -> AsyncGenerator[RealDb]:
+    """Yields a helper for tests that really commit on separate connections.
+
+    Its finalizer stops tasks and processes the test tracked and deletes every committed
+    row, even when the test fails."""
+    helper = RealDb()
+    try:
+        yield helper
+    finally:
+        await helper.cleanup()

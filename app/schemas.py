@@ -371,6 +371,13 @@ class BalanceConflict(BaseModel):
     conflicts: list[BalanceConflictItem]
 
 
+class ImportJobError(BaseModel):
+    """Why an import job failed: the HTTP status the import would have answered, and its detail."""
+
+    status: int
+    detail: str | BalanceConflict
+
+
 class ReconciliationRead(BaseModel):
     """An account's balance chain: whether it is continuous, and where it is not."""
 
