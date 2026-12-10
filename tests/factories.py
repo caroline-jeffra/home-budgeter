@@ -18,6 +18,8 @@ from app.models import (
     CategoryRule,
     HouseholdMember,
     ImportBatch,
+    ImportJob,
+    ImportJobStatus,
     MatchType,
     PeriodState,
     Statement,
@@ -137,6 +139,29 @@ async def make_import_batch(
     session.add(batch)
     await session.flush()
     return batch
+
+
+async def make_import_job(
+    session: AsyncSession, account: Account | None = None, **kwargs: Any
+) -> ImportJob:
+    """Builds a queued import job holding a few raw bytes. The file hash is numbered per call."""
+    if account is None:
+        account = await make_account(session)
+    n = next(_counter)
+    job = ImportJob(
+        **{
+            "account_id": account.id,
+            "filename": f"export={n}.csv",
+            "size": 1,
+            "file_sha256": hashlib.sha256(str(n).encode()).hexdigest(),
+            "raw_bytes": b"x",
+            "status": ImportJobStatus.QUEUED,
+            **kwargs,
+        }
+    )
+    session.add(job)
+    await session.flush()
+    return job
 
 
 async def make_household_member(session: AsyncSession, **kwargs: Any) -> HouseholdMember:
