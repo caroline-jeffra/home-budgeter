@@ -18,6 +18,76 @@ Transactions are ingested by merging a bank's CSV export against what is already
 
 Bank exports are messy in predictable ways: consecutive downloads overlap, the same file gets downloaded twice, a missed month leaves a hole, and a bank occasionally restates history so an old row comes back with different figures. Ingestion has a defined answer for each of these.
 
+### Upload, then poll
+
+An upload is accepted durably and imported in the background by a worker, so the request never waits on parsing and a restart mid-import loses nothing. `POST /accounts/{id}/import` answers `202` with an import job and a `Location: /import-jobs/{id}` header, and the client polls that job until it is `succeeded` or `failed`. The job row and the file's raw bytes are committed in one transaction, so an accepted upload is never lost.
+
+```bash
+curl -i -H "Authorization: Bearer $API_TOKEN" -F file=@export.csv http://localhost:8000/accounts/1/import
+# HTTP/1.1 202 Accepted
+# location: /import-jobs/7
+# {"id": 7, "account_id": 1, "filename": "export.csv", "status": "queued", "attempts": 0, ...}
+
+curl -H "Authorization: Bearer $API_TOKEN" http://localhost:8000/import-jobs/7
+# {"id": 7, "status": "succeeded", "batch_id": 3, "result": {"rows_read": 2, "inserted": 2, ...}, "error": null, ...}
+```
+
+Once the job has `succeeded`, `result` holds exactly the body the import returned before it was queued: the same fields and values. A job that ends `failed` holds an `error` with the `status` the import would have answered and its `detail`, nothing from the file is stored, and the raw bytes are cleared. The same file can be uploaded again and makes a new job.
+
+Some answers come at once from stored data, without a job: a file already imported is `200` with `already_imported: true`, a voided file is `409`, an unknown account is `404`, a bank without a CSV import is `422`, a file over 10 MB is `413` and bytes that decode in neither UTF-8 nor the bank's fallback encoding are `400`. Uploading a file whose job is still `queued` or `running` answers `202` with that same job, and no second job is made.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /accounts/{id}/import` | Accepts a CSV and queues its import (`202`), or answers from stored data (`200`, `409`) |
+| `GET /import-jobs/{id}` | Reads one job: status, attempts, failures, times, batch, `result` or `error` |
+| `GET /import-jobs` | Lists jobs newest first; filter with `status` and `account_id`, cap with `limit` (default 100, at most 1000) |
+
+Neither job endpoint ever returns the file's bytes, and finished jobs are kept as the record of what was uploaded and why something failed.
+
+**Job states**
+
+| State | Meaning |
+| --- | --- |
+| `queued` | Waiting for the worker, or for a retry delay to pass; the raw bytes are held on the job |
+| `running` | A worker has claimed it and is importing; the raw bytes are still held |
+| `succeeded` | Imported; `result` and `batch_id` are set and the bytes are cleared |
+| `failed` | Rejected, or out of retries; `error` is set and the bytes are cleared |
+
+**What the worker does with a file**
+
+| What happens in the worker | Outcome | Error status |
+| --- | --- | --- |
+| The account does not exist | `failed` | `404` |
+| The account's bank has no CSV profile | `failed` | `422` |
+| The bytes decode in neither encoding | `failed` | `400` |
+| The file is already stored as a live batch | `succeeded`, with the `already_imported: true` result for that batch | - |
+| The file is stored as a voided batch | `failed` | `409` |
+| The bank exports no running balance (not built) | `failed` | `501` |
+| A row does not parse, or its balances do not add up | `failed` | `422` |
+| The file has no transactions | `failed` | `400` |
+| Balance conflict with stored rows | `failed`, with the conflict list as `detail` | `409` |
+| The account's import lock is busy | requeued in 10 seconds, not counted as a failure | - |
+| Lock timeout or deadlock | counted failure, retried | `409` |
+| Statement timeout | counted failure, retried | `500` |
+| A row collides with a concurrent write | counted failure, retried | `409` |
+| Any other exception | counted failure, retried | `500` |
+
+**Retries, the lease and ordering**
+
+- A counted failure sends the job back to `queued`, due 10 seconds later after the first and 60 seconds later after the second. The third makes it `failed` with that last error. `failures` counts them; `attempts` counts every time a worker started the job.
+- A job claimed by a worker that then dies stays `running` until its 2 minute lease is over, and is then picked up again at the cost of one counted failure; a third such failure fails it without running it. While a worker is alive its job row is locked, so the lease never takes a job from a live worker.
+- Each import is one database transaction, so a worker that is stopped or killed mid-import leaves nothing half-imported.
+- One account's uploads import strictly in the order they were accepted, even when the first has to be retried: a job waiting out a retry delay holds back the later uploads for its account, while other accounts carry on.
+- A worker handles one job at a time, and two workers never process the same job.
+
+**Running the worker**
+
+Locally, run `make worker` next to `make run`; it is `python -m app.worker`, one process that waits for new uploads and starts a job within a few seconds. With Docker Compose, `docker compose up -d` starts a `worker` service from the same image as the API, restarted automatically. On SIGTERM or SIGINT it finishes the job in hand and exits 0, and Compose gives it 60 seconds to do so. An error outside a job, such as the database restarting, is logged and retried with a growing delay, never fatal.
+
+Run the worker whenever the API is up: without one, accepted uploads stay `queued` and nothing reports an error. The deploy job checks that the `worker` service is running and not restarting.
+
+Rolling the `import_jobs` migration back drops the table, and with it any accepted upload that has not been imported yet.
+
 ### The dedup key
 
 Each row is matched against stored rows by a key made of booking date, balance after the transaction, amount, and occurrence, scoped to the account.
@@ -36,11 +106,11 @@ The account's imported rows form a balance chain: each row's opening balance sho
 
 | Case | What it is | How it is detected | What the import does |
 | --- | --- | --- | --- |
-| Duplicate file | The exact same file uploaded again | File hash matches a stored batch | Returns the original batch with `already_imported: true`; nothing is written |
+| Duplicate file | The exact same file uploaded again | File hash matches a stored batch | Answers `200` at once with the original batch and `already_imported: true`; nothing is written |
 | Overlap | The end of one export repeats the start of the next | Rows match stored rows on the dedup key | Skips the matched rows, imports only the new ones |
 | Gap | Rows missing between two imports, e.g. a skipped month | A new chain break outside the dates already stored | Imports the file and reports the break in `gaps_opened` |
 | Gap filled | A later file supplies the missing rows | A previous chain break disappears | Imports the rows and reports the break in `gaps_closed` |
-| Conflict | The file disagrees with stored rows on dates they share, e.g. a restated row | A new chain break dated inside the overlap with stored rows | Rejects the whole file with `409`; nothing is imported |
+| Conflict | The file disagrees with stored rows on dates they share, e.g. a restated row | A new chain break dated inside the overlap with stored rows | The job ends `failed` with a `409` error listing the conflicts; nothing is imported |
 
 Gaps are not errors: the import succeeds, and `GET /accounts/{id}/reconciliation` lists every gap still open. Conflicts are never stored. To accept the bank's restated version, void the stored batch (`python -m app.cli void <batch_id> --reason "..."`) and import the new file.
 
@@ -135,12 +205,13 @@ This app is single-user by design via a bearer token rather than a permission mo
 
 ## Data Model
 
-Thirteen tables, grouped by what they are for.
+Fourteen tables, grouped by what they are for.
 
 Accounts and imports:
 
 - `accounts` The sources that transactions are imported from, each tied to a bank (`abn_amro` or `ics`). Unique: `name` and `iban`.
 - `import_batches` One uploaded file per row: its raw bytes, hash and counts. Re-uploading the same file returns the original batch; a voided batch stays as the audit record.
+- `import_jobs` One accepted upload per row, waiting for or done with its background import: the raw bytes while it is queued or running, its status, `attempts` and `failures`, when it may next run, and its `result` or `error` as JSON. Finished jobs are kept; the bytes are cleared. At most one job per account and file is queued or running at a time.
 - `statements` One card statement per account and sequence number, with its totals and balances. Schema only for now; statement import is not built yet.
 - `idempotency_keys` The saved response for each `Idempotency-Key` sent with a manual transaction.
 
@@ -210,8 +281,9 @@ A file that already exists is never overwritten, so running `make dev` again cha
 | `make check` | Runs ruff, the format check, mypy and pytest |
 | `make test` | Runs pytest only |
 | `make run` | Starts the development server with reload |
+| `make worker` | Runs the background import worker (`python -m app.worker`); uploads stay queued until one is running |
 
-Each of `db`, `migrate`, `check`, `test` and `run` creates any missing generated file and runs the `.env` check first. After `make run`, the API is available at http://localhost:8000/docs
+Each of `db`, `migrate`, `check`, `test`, `run` and `worker` creates any missing generated file and runs the `.env` check first. After `make run`, the API is available at http://localhost:8000/docs
 
 **Setup problems**
 
@@ -221,7 +293,7 @@ Each of `db`, `migrate`, `check`, `test` and `run` creates any missing generated
 
 **Deployment Topology**
 
-When deploying, spin up the api, Postgres and Caddy on the server.
+When deploying, spin up the api, the worker, Postgres and Caddy on the server.
 
 ```bash
 docker compose up -d
