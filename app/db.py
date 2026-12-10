@@ -12,6 +12,7 @@ CONNECTION_TIMEOUTS = (
 
 # Lock wait cut short by `lock_timeout`, and a deadlock the database broke by picking a loser.
 RETRYABLE_LOCK_ERRORS = frozenset({"55P03", "40P01"})
+LOCK_CONFLICT_DETAIL = "Another request is changing this data; retry in a moment."
 
 engine = create_async_engine(
     settings.database_url,

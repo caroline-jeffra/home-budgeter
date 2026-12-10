@@ -38,7 +38,7 @@ from app.budget import (
 )
 from app.categories import read_for_use, require_active
 from app.continuity import chain_breaks
-from app.db import RETRYABLE_LOCK_ERRORS, get_session
+from app.db import LOCK_CONFLICT_DETAIL, RETRYABLE_LOCK_ERRORS, get_session
 from app.idempotency import KeyReusedError, claim, record, request_hash
 from app.importer import ImportRejected, import_csv
 from app.ingest import NORMALIZER_VERSION, PROFILES, import_rows, normalize_text
@@ -109,7 +109,7 @@ async def lock_timeout_is_a_conflict(request: Request, exc: OperationalError) ->
         raise exc
     return JSONResponse(
         status_code=status.HTTP_409_CONFLICT,
-        content={"detail": "Another request is changing this data; retry in a moment."},
+        content={"detail": LOCK_CONFLICT_DETAIL},
     )
 
 

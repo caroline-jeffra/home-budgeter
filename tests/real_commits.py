@@ -9,7 +9,7 @@ import contextlib
 import subprocess
 from typing import Any
 
-from sqlalchemy import delete
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import SessionLocal
@@ -69,11 +69,25 @@ class RealDb:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
         for session in self._sessions:
-            await session.close()
+            # A session whose backend the test killed cannot roll back; drop its connection.
+            try:
+                await session.close()
+            except Exception:
+                await session.invalidate()
         async with SessionLocal() as session:
             ids = self._account_ids
             await session.execute(delete(ImportJob).where(ImportJob.account_id.in_(ids)))
-            await session.execute(delete(Transaction).where(Transaction.account_id.in_(ids)))
+            # Transactions are append-only, except for the one batch a void names.
+            batch_ids = await session.scalars(
+                select(ImportBatch.id).where(ImportBatch.account_id.in_(ids))
+            )
+            for batch_id in batch_ids.all():
+                await session.execute(
+                    select(func.set_config("app.void_batch_id", str(batch_id), True))
+                )
+                await session.execute(
+                    delete(Transaction).where(Transaction.import_batch_id == batch_id)
+                )
             await session.execute(delete(ImportBatch).where(ImportBatch.account_id.in_(ids)))
             await session.execute(delete(Account).where(Account.id.in_(ids)))
             await session.commit()

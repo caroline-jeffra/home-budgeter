@@ -50,6 +50,7 @@ _CLAIM_ONE = text(
     f"""
     SELECT j.id, j.status, j.failures FROM import_jobs j
     WHERE {CLAIMABLE_SQL}
+      AND (CAST(:only AS integer) IS NULL OR j.id = :only)
     ORDER BY j.id
     LIMIT 1
     FOR UPDATE OF j SKIP LOCKED
@@ -112,15 +113,17 @@ async def enqueue_import(
     return in_flight
 
 
-async def claim_job(session: AsyncSession) -> ClaimedJob | None:
+async def claim_job(session: AsyncSession, only: int | None = None) -> ClaimedJob | None:
     """Claims the lowest-id claimable job, skipping rows another worker has locked.
+
+    `only` restricts the claim to one job id, for running a specific job.
 
     Sets it running, adds one to `attempts` and stamps the claim time; the caller commits,
     so `running` is visible before the import starts. A job found past its lease first
     gets one failure counted, and when that is the third it is failed without being run
     and the next claimable job is taken instead."""
     while True:
-        row = (await session.execute(_CLAIM_ONE, {"lease": LEASE_SECONDS})).first()
+        row = (await session.execute(_CLAIM_ONE, {"lease": LEASE_SECONDS, "only": only})).first()
         if row is None:
             return None
         job_id, status, failures = row
