@@ -37,6 +37,7 @@ from app.budget import (
     require_open,
     set_allocation,
 )
+from app.categories import read_for_use, require_active
 from app.continuity import chain_breaks, classify, overlap_window
 from app.db import get_session
 from app.idempotency import KeyReusedError, claim, record, request_hash
@@ -429,11 +430,13 @@ async def create_category_rule(payload: CategoryRuleCreate, session: Session) ->
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="match_token has no words left once normalized",
         )
-    if await session.get(Category, payload.category_id) is None:
+    category = await read_for_use(session, payload.category_id)
+    if category is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No category with id {payload.category_id}",
         )
+    require_active(category)
     rule = CategoryRule(
         category_id=payload.category_id,
         match_token=token,
@@ -630,11 +633,14 @@ async def categorize_transaction(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No transaction with id {transaction_id}",
         )
-    if payload.category_id is not None and await session.get(Category, payload.category_id) is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No category with id {payload.category_id}",
-        )
+    if payload.category_id is not None:
+        category = await read_for_use(session, payload.category_id)
+        if category is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No category with id {payload.category_id}",
+            )
+        require_active(category)
     splits = (
         await session.scalars(
             select(TransactionSplit).where(TransactionSplit.transaction_id == transaction.id)

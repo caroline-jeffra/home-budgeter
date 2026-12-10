@@ -22,6 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.categories import read_for_use, require_active
 from app.models import (
     BudgetAllocation,
     BudgetPeriod,
@@ -153,14 +154,16 @@ async def set_allocation(
     """Set or change one expense category's allocation in a planned or active period.
 
     Checks run before the write, in this order: unknown period 404, unknown category 404,
-    closed period 409, a category that is not an expense 422, a negative amount 422."""
+    closed period 409, deactivated category 409, a category that is not an expense 422,
+    a negative amount 422."""
     period = await get_period(session, key, lock=True)
-    category = await session.get(Category, category_id)
+    category = await read_for_use(session, category_id)
     if category is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"No category with id {category_id}"
         )
     require_open(period)
+    require_active(category)
     if category.kind is not CategoryKind.EXPENSE:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
