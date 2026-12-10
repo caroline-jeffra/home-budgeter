@@ -293,7 +293,9 @@ class Transaction(Base):
 
 
 class Category(Base):
-    """A budget category. `kind` says whether it is income, spending or a transfer."""
+    """A budget category. `kind` says whether it is income, spending or a transfer.
+
+    `archived_at` is when it was deactivated; null means active."""
 
     __tablename__ = "categories"
 
@@ -312,6 +314,7 @@ class Category(Base):
         default=CategoryKind.EXPENSE,
         server_default=CategoryKind.EXPENSE.value,
     )
+    archived_at: Mapped[datetime | None]
 
 
 class CategoryRule(Base):

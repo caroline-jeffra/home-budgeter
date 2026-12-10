@@ -1,5 +1,7 @@
 """Tests for category kinds and categorizing a transaction by hand."""
 
+from datetime import datetime
+
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
@@ -308,3 +310,24 @@ async def test_clearing_a_category_ignores_learn_and_keeps_rules(
     assert (body["category_id"], body["rule_id"], body["also_categorized"]) == (None, None, 0)
     assert len(await _rules(session)) == 2
     assert (await _fresh(session, waiting)).category_id is None
+
+
+async def test_categorize_errors_come_in_the_documented_order(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    retired = await make_category(session, name="Retired", archived_at=datetime(2026, 5, 1))
+    split_row = await make_transaction(session)
+    await make_split(session, split_row, amount_cents=-500)
+    await make_split(session, split_row, amount_cents=-750)
+
+    async def categorize(transaction_id: int, category_id: int) -> tuple[int, str]:
+        response = await client.patch(
+            f"/transactions/{transaction_id}/category",
+            json={"category_id": category_id},
+            headers=AUTH,
+        )
+        return response.status_code, response.json()["detail"]
+
+    assert await categorize(999_999, 999_998) == (404, "No transaction with id 999999")
+    assert await categorize(split_row.id, 999_998) == (404, "No category with id 999998")
+    assert await categorize(split_row.id, retired.id) == (409, "Category Retired is deactivated")

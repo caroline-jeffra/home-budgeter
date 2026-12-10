@@ -72,11 +72,26 @@ A rule gives a category to transactions whose normalized description matches its
 
 Categorizing a transaction by hand teaches the system: unless the request sends `learn: false`, it saves an exact rule on that row's normalized description and categorizes the other uncategorized rows the rule matches. The response reports the `rule_id` and how many other rows (`also_categorized`) the learned rule took. Clearing a category never learns and never deletes a rule, and a row with an empty normalized description is categorized but teaches nothing. Rules also run over the new rows of every import.
 
+`POST /transactions/categorize` does the same for up to 500 transactions in one request: one `category_id` (or null to clear) for a list of `transaction_ids` with no repeats. It is all or nothing: an unknown id is a `404` and a split transaction a `409`, each naming the ids at fault, and nothing changes. With `learn` true (the default) it teaches one exact rule per distinct description and runs the rules once. The response reports `categorized` (the rows in the request), `rule_ids` (the rules learned) and `also_categorized` (rows outside the request that those rules took).
+
+### Editing and deactivating a category
+
+`PATCH /categories/{id}` renames a category, changes `is_recurring` and deactivates or reactivates it with `archived: true` or `false`; `kind` and `parent_id` cannot be changed. A rename is a label change, so it shows on past months too. `DELETE /categories/{id}` removes a category nothing points at (no transaction, split, rule, allocation or child category) and deactivates one that is in use, returning it with a `200`. A deactivated category has `archived_at` set and a reactivated one has it null.
+
+Deactivating never changes the past: every transaction, split and allocation keeps its category, and a month's status still lists the category with the same figures wherever it has rows or an allocation. From the moment of deactivation the category is refused with a `409` wherever it would be given to something new: a transaction (single, bulk or on create), a rule or an allocation. Clearing a row's category and removing an existing allocation are still allowed. It is left out of `GET /categories` unless `include_archived=true`, its name stays reserved, and a new month does not copy its allocations.
+
+Its rules are kept but dormant: the rule run skips them, so they categorize nothing and `times_applied` stays put, and a weaker active rule can take the row instead. `GET /category-rules` reports `active: false` for them, and they work again, ranked as before, once the category is reactivated.
+
 Each rule records the `normalizer_version` that produced its token. After a normalizer bump, `python -m app.cli backfill` rewrites the stale descriptions, re-derives each learned rule's token from its source row's raw text, then applies the rules once. A rule typed by hand, one whose source row was voided, and one whose new token would be empty keep their token, and a rule whose new token collides with another rule's keeps its old token and is reported. `python -m app.cli backfill --dry-run` writes nothing and lists, for each stale rule, its token and match count before and after, flagging rules that would stop matching anything and the collisions a real run would hit.
 
 | Endpoint | Purpose |
 | --- | --- |
 | `PATCH /transactions/{id}/category` | Sets or clears a transaction's category by hand, learning an exact rule unless `learn` is false |
+| `POST /transactions/categorize` | Sets or clears one category on up to 500 transactions, all or nothing, learning an exact rule per distinct description unless `learn` is false |
+| `PATCH /categories/{id}` | Renames a category, changes `is_recurring`, or deactivates or reactivates it with `archived` |
+| `DELETE /categories/{id}` | Deletes an unused category (`204`) or deactivates one in use (`200`) |
+| `GET /categories?include_archived=` | Lists active categories; `include_archived=true` adds the deactivated ones |
+| `GET /transactions?category_id=&uncategorized=&period=` | Lists transactions in a category, or the uncategorized ones, or those transacted in a `YYYY-MM` month |
 | `POST /category-rules` | Creates a rule on the normalized form of its token |
 | `GET /category-rules` | Lists the rules, strongest first |
 | `DELETE /category-rules/{id}` | Deletes a rule; rows it already categorized keep their category |
@@ -86,8 +101,8 @@ Each rule records the `normalizer_version` that produced its token. After a norm
 
 Budgeting runs on envelopes: each month has an expected income, and every cent of it is allocated to an expense category so the allocations sum exactly to the income. A month is a budget period keyed `YYYY-MM` that moves forward only, `planned` then `active` then `closed`.
 
-1. Categorize last month's transactions and read its status.
-2. Create next month with its expected income. Allocations for recurring expense categories are copied from the latest earlier month that has any; the expected income is not, so the new month reads `balanced: false` until it is done.
+1. Categorize last month's transactions and read its status. `GET /transactions?period=YYYY-MM&uncategorized=true` lists exactly the rows the month's status counts as uncategorized; categorize them in bulk with `POST /transactions/categorize` and read the list again until it is empty.
+2. Create next month with its expected income. Allocations for recurring expense categories are copied from the latest earlier month that has any; the expected income is not, so the new month reads `balanced: false` until it is done. Allocations of deactivated categories are not copied either, so the new month is short by their former amounts until they are reallocated.
 3. Set, change or remove allocations while the month is planned or active. A closed month refuses both.
 4. Activate the month. It is refused with a `422` unless the allocations sum exactly to the expected income, and activating it closes every earlier month that is still planned or active, so at most one month is active.
 5. Import mid-month and read the status again.
@@ -142,7 +157,7 @@ People and cards:
 
 Categorization:
 
-- `categories` Budget categories, each income, expense or transfer. Self referencing to support a hierarchy later.
+- `categories` Budget categories, each income, expense or transfer, and deactivated through `archived_at` rather than deleted when in use. Self referencing to support a hierarchy later.
 - `category_rules` Give a category to transactions whose normalized description matches a token, exactly or by containing it.
 
 Budgeting:

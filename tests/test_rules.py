@@ -1,6 +1,7 @@
 """Tests for category rules: matching, precedence, applying and the endpoints."""
 
 import io
+from datetime import datetime
 
 import pytest
 from httpx import AsyncClient
@@ -352,3 +353,85 @@ async def test_an_import_runs_the_rules_over_its_new_rows(
     assert sorted(row.category_id or 0 for row in imported) == [0, rule.category_id]
     await session.refresh(earlier)
     assert earlier.category_id is None
+
+
+async def test_an_import_leaves_a_row_uncategorized_when_only_a_dormant_rule_matches(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    account = await make_account(session)
+    retired = await make_category(session, archived_at=datetime(2026, 5, 1))
+    await make_rule(session, retired, match_token="kiosk")
+
+    response = await client.post(
+        f"/accounts/{account.id}/import",
+        files={"file": ("export.csv", io.BytesIO("\r\n".join(TWO_ROWS).encode()), "text/csv")},
+        headers=AUTH,
+    )
+
+    assert response.json()["categorized"] == 0
+
+
+async def test_apply_skips_a_dormant_rule_and_leaves_its_times_applied(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    retired = await make_category(session, archived_at=datetime(2026, 5, 1))
+    rule = await make_rule(session, retired, match_token="albert heijn", times_applied=7)
+    row = await make_transaction(session, description="albert heijn")
+
+    response = await client.post("/category-rules/apply", headers=AUTH)
+
+    assert response.json() == {"categorized": 0}
+    await session.refresh(row)
+    await session.refresh(rule)
+    assert (row.category_id, rule.times_applied) == (None, 7)
+
+
+async def test_a_weaker_active_rule_takes_a_row_a_stronger_dormant_rule_matches(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    retired = await make_category(session, archived_at=datetime(2026, 5, 1))
+    active = await make_category(session)
+    await make_rule(session, retired, match_token="albert heijn")
+    await make_rule(session, active, match_token="heijn")
+    row = await make_transaction(session, description="albert heijn")
+
+    await client.post("/category-rules/apply", headers=AUTH)
+
+    await session.refresh(row)
+    assert row.category_id == active.id
+
+
+async def test_the_list_flags_a_dormant_rule_and_the_create_response_is_active(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    retired = await make_category(session, archived_at=datetime(2026, 5, 1))
+    live = await make_category(session)
+    dormant = await make_rule(session, retired, match_token="old shop")
+
+    created = await client.post(
+        "/category-rules", json={"category_id": live.id, "match_token": "new shop"}, headers=AUTH
+    )
+    listed = await client.get("/category-rules", headers=AUTH)
+
+    assert created.json()["active"] is True
+    assert {rule["id"]: rule["active"] for rule in listed.json()} == {
+        dormant.id: False,
+        created.json()["id"]: True,
+    }
+
+
+async def test_a_rule_categorizes_again_after_its_category_is_reactivated(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    retired = await make_category(session, archived_at=datetime(2026, 5, 1))
+    category_id = retired.id
+    await make_rule(session, retired, match_token="albert heijn")
+    row = await make_transaction(session, description="albert heijn")
+    await client.post("/category-rules/apply", headers=AUTH)
+
+    await client.patch(f"/categories/{category_id}", json={"archived": False}, headers=AUTH)
+    applied = await client.post("/category-rules/apply", headers=AUTH)
+
+    assert applied.json() == {"categorized": 1}
+    await session.refresh(row)
+    assert row.category_id == category_id

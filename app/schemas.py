@@ -1,9 +1,16 @@
 """Pydantic schemas for request and response bodies."""
 
-from datetime import date
-from typing import Annotated
+from datetime import date, datetime
+from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from app.continuity import ChainBreak
 from app.ingest import Disagreement
@@ -37,10 +44,16 @@ class AccountRead(BaseModel):
     iban: str | None
 
 
+# Compared exactly and never trimmed; a NUL cannot be stored in Postgres text.
+CategoryName = Annotated[
+    str, StringConstraints(min_length=1, max_length=200, pattern=r"^[^\x00]*$")
+]
+
+
 class CategoryCreate(BaseModel):
     """Fields accepted when creating a category."""
 
-    name: str
+    name: CategoryName
     parent_id: Id | None = None
     is_recurring: bool = False
     kind: CategoryKind = CategoryKind.EXPENSE
@@ -56,6 +69,25 @@ class CategoryRead(BaseModel):
     parent_id: Id | None
     is_recurring: bool
     kind: CategoryKind
+    archived_at: datetime | None
+
+
+class CategoryUpdate(BaseModel):
+    """Fields a category edit accepts, at least one of them; anything else is a 422.
+
+    `archived` true deactivates the category and false reactivates it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: CategoryName | None = None
+    is_recurring: bool | None = None
+    archived: bool | None = None
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> Self:
+        if self.name is None and self.is_recurring is None and self.archived is None:
+            raise ValueError("send at least one of name, is_recurring or archived, not null")
+        return self
 
 
 class HouseholdMemberCreate(BaseModel):
@@ -119,7 +151,9 @@ class CategoryRuleCreate(BaseModel):
 
 
 class CategoryRuleRead(BaseModel):
-    """A rule as returned to the client."""
+    """A rule as returned to the client.
+
+    `active` is false while the rule's category is deactivated, when it categorizes nothing."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -129,6 +163,7 @@ class CategoryRuleRead(BaseModel):
     match_type: MatchType
     times_applied: int
     source_transaction_id: int | None
+    active: bool
 
 
 class RulesApplied(BaseModel):
@@ -145,6 +180,37 @@ class TransactionCategorize(BaseModel):
 
     category_id: Id | None
     learn: bool = True
+
+
+class BulkCategorize(BaseModel):
+    """One category for up to 500 transactions; a null category clears them.
+
+    With a category, `learn` (default true) saves an exact rule per distinct description.
+    Any other field is a 422, so a misspelled `learn` is not silently ignored."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    transaction_ids: Annotated[list[Id], Field(min_length=1, max_length=500)]
+    category_id: Id | None
+    learn: bool = True
+
+    @field_validator("transaction_ids")
+    @classmethod
+    def _no_repeats(cls, ids: list[int]) -> list[int]:
+        if len(set(ids)) != len(ids):
+            raise ValueError("transaction_ids must not repeat an id")
+        return ids
+
+
+class BulkCategorized(BaseModel):
+    """How a bulk categorization went.
+
+    `categorized` counts the rows in the request, `rule_ids` the rules it learned, and
+    `also_categorized` the rows outside the request that those rules took in that run."""
+
+    categorized: int
+    rule_ids: list[int]
+    also_categorized: int
 
 
 class TransactionRead(BaseModel):

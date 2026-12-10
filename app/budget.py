@@ -22,6 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.categories import read_for_use, require_active
 from app.models import (
     BudgetAllocation,
     BudgetPeriod,
@@ -80,7 +81,7 @@ def require_non_negative(amount_cents: int) -> None:
 async def prefill_allocations(session: AsyncSession, period: BudgetPeriod) -> int:
     """Copy allocations into a new period from the latest earlier period that has any.
 
-    Only categories that are recurring and expense-kind at this moment are copied, so a
+    Only categories that are active, recurring and expense-kind at this moment are copied, so a
     category whose flag changed since is judged by today's flag. No earlier period with
     allocations means no pre-fill. Returns how many allocations were copied."""
     source_id = await session.scalar(
@@ -109,6 +110,7 @@ async def prefill_allocations(session: AsyncSession, period: BudgetPeriod) -> in
                 BudgetAllocation.budget_period_id == source_id,
                 Category.is_recurring.is_(True),
                 Category.kind == CategoryKind.EXPENSE,
+                Category.archived_at.is_(None),
             ),
         )
     )
@@ -153,14 +155,16 @@ async def set_allocation(
     """Set or change one expense category's allocation in a planned or active period.
 
     Checks run before the write, in this order: unknown period 404, unknown category 404,
-    closed period 409, a category that is not an expense 422, a negative amount 422."""
+    closed period 409, deactivated category 409, a category that is not an expense 422,
+    a negative amount 422."""
     period = await get_period(session, key, lock=True)
-    category = await session.get(Category, category_id)
+    category = await read_for_use(session, category_id)
     if category is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"No category with id {category_id}"
         )
     require_open(period)
+    require_active(category)
     if category.kind is not CategoryKind.EXPENSE:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -293,6 +297,27 @@ def _month_bounds(key: str) -> tuple[date, date]:
     return date(year, month, 1), following
 
 
+def in_month(key: str) -> ColumnElement[bool]:
+    """Rows whose `transacted_on` falls in the `YYYY-MM` month; it needs no budget period."""
+    start, following = _month_bounds(key)
+    return and_(Transaction.transacted_on >= start, Transaction.transacted_on < following)
+
+
+def is_uncategorized() -> ColumnElement[bool]:
+    """Rows with no category that are on neither side of a transfer match."""
+    return and_(
+        Transaction.category_id.is_(None),
+        ~select(TransferMatch.id)
+        .where(
+            or_(
+                TransferMatch.source_id == Transaction.id,
+                TransferMatch.destination_id == Transaction.id,
+            )
+        )
+        .exists(),
+    )
+
+
 def _cents(column: SQLColumnExpression[int]) -> ColumnElement[int]:
     """A sum of cents as an integer: zero for no rows, never a Decimal."""
     return func.coalesce(func.sum(column), 0).cast(BigInteger)
@@ -305,8 +330,7 @@ async def period_status(session: AsyncSession, key: str) -> BudgetStatus:
     category and rows on either side of a transfer match are left out of every figure and
     counted once in `excluded_transfer_rows`. Computed in SQL on every call, in any state."""
     period = await get_period(session, key)
-    start, following = _month_bounds(period.period)
-    in_month = and_(Transaction.transacted_on >= start, Transaction.transacted_on < following)
+    month = in_month(period.period)
     excluded = or_(
         (Category.kind == CategoryKind.TRANSFER).is_(True),
         Transaction.id.in_(select(TransferMatch.source_id)),
@@ -315,13 +339,13 @@ async def period_status(session: AsyncSession, key: str) -> BudgetStatus:
     rows = Transaction.__table__.outerjoin(Category, Category.id == Transaction.category_id)
 
     excluded_rows = await session.scalar(
-        select(func.count()).select_from(rows).where(in_month, excluded)
+        select(func.count()).select_from(rows).where(month, excluded)
     )
     sums = (
         await session.execute(
             select(Category.id, Category.name, Category.kind, _cents(Transaction.amount_cents))
             .select_from(rows)
-            .where(in_month, not_(excluded), Transaction.category_id.is_not(None))
+            .where(month, not_(excluded), Transaction.category_id.is_not(None))
             .group_by(Category.id, Category.name, Category.kind)
         )
     ).all()
@@ -333,7 +357,7 @@ async def period_status(session: AsyncSession, key: str) -> BudgetStatus:
                 _cents(case((Transaction.amount_cents < 0, -Transaction.amount_cents), else_=0)),
             )
             .select_from(rows)
-            .where(in_month, not_(excluded), Transaction.category_id.is_(None))
+            .where(month, is_uncategorized())
         )
     ).one()
     allocations = (

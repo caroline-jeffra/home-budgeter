@@ -19,7 +19,7 @@ from fastapi import (
 )
 from fastapi.requests import Request
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import CursorResult, func, select, text, update
+from sqlalchemy import CursorResult, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +27,8 @@ from app.auth import require_auth
 from app.budget import (
     activate_period,
     get_period,
+    in_month,
+    is_uncategorized,
     period_status,
     prefill_allocations,
     read_period,
@@ -35,6 +37,7 @@ from app.budget import (
     require_open,
     set_allocation,
 )
+from app.categories import read_for_use, require_active
 from app.continuity import chain_breaks, classify, overlap_window
 from app.db import get_session
 from app.idempotency import KeyReusedError, claim, record, request_hash
@@ -42,6 +45,7 @@ from app.ingest import NORMALIZER_VERSION, PROFILES, import_rows, normalize_text
 from app.models import (
     Account,
     BankName,
+    BudgetAllocation,
     BudgetPeriod,
     Card,
     CategorizedBy,
@@ -67,6 +71,8 @@ from app.schemas import (
     BudgetPeriodRead,
     BudgetPeriodUpdate,
     BudgetStatus,
+    BulkCategorize,
+    BulkCategorized,
     CardCreate,
     CardCreated,
     CardRead,
@@ -74,6 +80,7 @@ from app.schemas import (
     CategoryRead,
     CategoryRuleCreate,
     CategoryRuleRead,
+    CategoryUpdate,
     HouseholdMemberCreate,
     HouseholdMemberRead,
     ImportResult,
@@ -95,13 +102,14 @@ Session = Annotated[AsyncSession, Depends(get_session)]
 PeriodPath = Annotated[str, Path(pattern=PERIOD_PATTERN)]
 IdPath = Annotated[int, Path(ge=1, le=MAX_ID)]
 
-LOCK_NOT_AVAILABLE = "55P03"
+# Lock wait cut short by `lock_timeout`, and a deadlock the database broke by picking a loser.
+RETRYABLE_LOCK_ERRORS = frozenset({"55P03", "40P01"})
 
 
 @app.exception_handler(OperationalError)
 async def lock_timeout_is_a_conflict(request: Request, exc: OperationalError) -> JSONResponse:
-    """A wait cut short by `lock_timeout` means another request holds the row: 409, not 500."""
-    if getattr(exc.orig, "sqlstate", None) != LOCK_NOT_AVAILABLE:
+    """A lock wait cut short, or lost to a deadlock, means another request holds the row: 409."""
+    if getattr(exc.orig, "sqlstate", None) not in RETRYABLE_LOCK_ERRORS:
         raise exc
     return JSONResponse(
         status_code=status.HTTP_409_CONFLICT,
@@ -363,15 +371,131 @@ async def create_category(payload: CategoryCreate, session: Session) -> Category
     return category
 
 
+@router.patch("/categories/{category_id}", response_model=CategoryRead)
+async def update_category(
+    category_id: IdPath, payload: CategoryUpdate, session: Session
+) -> Category:
+    """Renames a category, changes `is_recurring` and deactivates or reactivates it.
+
+    The category row is locked, then every field applies in one commit or none. Deactivating
+    again keeps the first timestamp; a name another category holds, deactivated or not, is a 409."""
+    category = await session.scalar(
+        select(Category)
+        .where(Category.id == category_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if category is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"No category with id {category_id}"
+        )
+    if payload.name is not None and payload.name != category.name:
+        taken = await session.scalar(
+            select(Category.id).where(Category.name == payload.name, Category.id != category.id)
+        )
+        if taken is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="Category name already exists"
+            )
+        category.name = payload.name
+    if payload.is_recurring is not None:
+        category.is_recurring = payload.is_recurring
+    if payload.archived is False:
+        category.archived_at = None
+    elif payload.archived and category.archived_at is None:
+        category.archived_at = func.now()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Category name already exists"
+        ) from exc
+    await session.refresh(category)
+    return category
+
+
+@router.delete(
+    "/categories/{category_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_model=None,
+    responses={
+        status.HTTP_204_NO_CONTENT: {"description": "Nothing pointed at it; deleted"},
+        status.HTTP_200_OK: {"model": CategoryRead, "description": "In use; deactivated"},
+    },
+)
+async def delete_category(category_id: IdPath, session: Session) -> Response:
+    """Deletes a category nothing points at; one in use is deactivated and returned instead.
+
+    The row is locked first, so no new reference can appear between the check and the write."""
+    category = await session.scalar(
+        select(Category)
+        .where(Category.id == category_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if category is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"No category with id {category_id}"
+        )
+    in_use = await session.scalar(
+        select(
+            or_(
+                select(Transaction.id).where(Transaction.category_id == category.id).exists(),
+                select(TransactionSplit.id)
+                .where(TransactionSplit.category_id == category.id)
+                .exists(),
+                select(CategoryRule.id).where(CategoryRule.category_id == category.id).exists(),
+                select(BudgetAllocation.id)
+                .where(BudgetAllocation.category_id == category.id)
+                .exists(),
+                select(Category.id).where(Category.parent_id == category.id).exists(),
+            )
+        )
+    )
+    if not in_use:
+        await session.delete(category)
+        try:
+            await session.commit()
+        except IntegrityError as exc:
+            await session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Category came into use while it was being deleted; retry",
+            ) from exc
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    if category.archived_at is None:
+        category.archived_at = func.now()
+    await session.commit()
+    await session.refresh(category)
+    return JSONResponse(content=CategoryRead.model_validate(category).model_dump(mode="json"))
+
+
 @router.get("/categories", response_model=list[CategoryRead])
-async def list_categories(session: Session) -> Sequence[Category]:
-    """Lists all categories, alphabetically."""
-    result = await session.scalars(select(Category).order_by(Category.name))
+async def list_categories(session: Session, include_archived: bool = False) -> Sequence[Category]:
+    """Lists active categories alphabetically; `include_archived` adds the deactivated ones."""
+    query = select(Category).order_by(Category.name)
+    if not include_archived:
+        query = query.where(Category.archived_at.is_(None))
+    result = await session.scalars(query)
     return result.all()
 
 
+def _rule_read(rule: CategoryRule, *, active: bool) -> CategoryRuleRead:
+    """A rule with whether its category is active, which is not a column of the rule."""
+    return CategoryRuleRead(
+        id=rule.id,
+        category_id=rule.category_id,
+        match_token=rule.match_token,
+        match_type=rule.match_type,
+        times_applied=rule.times_applied,
+        source_transaction_id=rule.source_transaction_id,
+        active=active,
+    )
+
+
 @router.post("/category-rules", response_model=CategoryRuleRead, status_code=201)
-async def create_category_rule(payload: CategoryRuleCreate, session: Session) -> CategoryRule:
+async def create_category_rule(payload: CategoryRuleCreate, session: Session) -> CategoryRuleRead:
     """Creates a rule on the normalized form of `match_token`; a duplicate is a 409."""
     token = normalize_text(payload.match_token)
     if not token:
@@ -379,11 +503,13 @@ async def create_category_rule(payload: CategoryRuleCreate, session: Session) ->
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="match_token has no words left once normalized",
         )
-    if await session.get(Category, payload.category_id) is None:
+    category = await read_for_use(session, payload.category_id)
+    if category is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No category with id {payload.category_id}",
         )
+    require_active(category)
     rule = CategoryRule(
         category_id=payload.category_id,
         match_token=token,
@@ -400,13 +526,26 @@ async def create_category_rule(payload: CategoryRuleCreate, session: Session) ->
             detail=f"A {payload.match_type.value} rule for {token!r} already exists",
         ) from exc
     await session.refresh(rule)
-    return rule
+    return _rule_read(rule, active=True)
 
 
 @router.get("/category-rules", response_model=list[CategoryRuleRead])
-async def list_category_rules(session: Session) -> Sequence[CategoryRule]:
-    """Lists all rules in the order they are tried, strongest first."""
-    return sorted((await session.scalars(select(CategoryRule))).all(), key=precedence)
+async def list_category_rules(session: Session) -> list[CategoryRuleRead]:
+    """Lists all rules in the order they are tried, strongest first.
+
+    `active` is false for a rule whose category is deactivated; it is read from a join, so
+    it is never stale."""
+    rows = (
+        await session.execute(
+            select(CategoryRule, Category.archived_at.is_(None))
+            .join(Category, Category.id == CategoryRule.category_id)
+            .execution_options(populate_existing=True)
+        )
+    ).all()
+    return [
+        _rule_read(rule, active=active)
+        for rule, active in sorted(rows, key=lambda row: precedence(row[0]))
+    ]
 
 
 @router.delete("/category-rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -532,6 +671,16 @@ async def create_transaction(
             await session.rollback()
             return JSONResponse(status_code=saved.status_code, content=saved.body)
 
+    if payload.category_id is not None:
+        category = await read_for_use(session, payload.category_id)
+        if category is not None:
+            try:
+                require_active(category)
+            except HTTPException:
+                # Release the idempotency key claim so the same key can succeed after reactivation.
+                await session.rollback()
+                raise
+
     transaction = Transaction(
         **payload.model_dump(exclude={"description"}),
         description=normalize_text(payload.description),
@@ -573,18 +722,27 @@ async def categorize_transaction(
     """Sets or clears a transaction's category by hand, optionally teaching an exact rule.
 
     The row is categorized first, so no rule can claim it, then the rule is saved
-    and applied to the other uncategorized rows, all in one commit."""
-    transaction = await session.get(Transaction, transaction_id)
+    and applied to the other uncategorized rows, all in one commit. The row is locked, so
+    its category and its split cannot be pulled apart by a concurrent request."""
+    transaction = await session.scalar(
+        select(Transaction)
+        .where(Transaction.id == transaction_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if transaction is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No transaction with id {transaction_id}",
         )
-    if payload.category_id is not None and await session.get(Category, payload.category_id) is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No category with id {payload.category_id}",
-        )
+    if payload.category_id is not None:
+        category = await read_for_use(session, payload.category_id)
+        if category is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No category with id {payload.category_id}",
+            )
+        require_active(category)
     splits = (
         await session.scalars(
             select(TransactionSplit).where(TransactionSplit.transaction_id == transaction.id)
@@ -619,16 +777,116 @@ async def categorize_transaction(
     )
 
 
+@router.post("/transactions/categorize", response_model=BulkCategorized)
+async def categorize_transactions(payload: BulkCategorize, session: Session) -> BulkCategorized:
+    """Sets or clears one category on many transactions, all or nothing.
+
+    Checks run in this order: unknown category 404, unknown transactions 404, deactivated
+    category 409, split transactions 409; the detail lists the ids at fault. The rows are
+    locked in id order, changed together, then an exact rule is learned per distinct
+    description in sorted order and the rules run once, all in one commit."""
+    category = None
+    if payload.category_id is not None:
+        category = await read_for_use(session, payload.category_id)
+        if category is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No category with id {payload.category_id}",
+            )
+    rows = (
+        await session.scalars(
+            select(Transaction)
+            .where(Transaction.id.in_(payload.transaction_ids))
+            .order_by(Transaction.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).all()
+    unknown = sorted(set(payload.transaction_ids) - {row.id for row in rows})
+    if unknown:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No transactions with ids {', '.join(map(str, unknown))}",
+        )
+    if category is not None:
+        require_active(category)
+    split_up = sorted(
+        (
+            await session.scalars(
+                select(TransactionSplit.transaction_id)
+                .where(TransactionSplit.transaction_id.in_(payload.transaction_ids))
+                .group_by(TransactionSplit.transaction_id)
+                .having(func.count() > 1)
+            )
+        ).all()
+    )
+    if split_up:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Transactions {', '.join(map(str, split_up))} are split across categories; "
+                "edit their splits instead"
+            ),
+        )
+
+    for row in rows:
+        row.category_id = payload.category_id
+        row.categorized_by = CategorizedBy.MANUAL
+    await session.execute(
+        update(TransactionSplit)
+        .where(TransactionSplit.transaction_id.in_(payload.transaction_ids))
+        .values(category_id=payload.category_id)
+        .execution_options(synchronize_session=False)
+    )
+    await session.flush()
+
+    rule_ids: list[int] = []
+    also_categorized = 0
+    if payload.learn and payload.category_id is not None:
+        by_description: dict[str, Transaction] = {}
+        for row in rows:
+            if row.description:
+                by_description.setdefault(row.description, row)
+        for description in sorted(by_description):
+            rule_id = await learn_rule(session, by_description[description])
+            if rule_id is not None:
+                rule_ids.append(rule_id)
+        if rule_ids:
+            applied = await apply_rules_by_rule(session)
+            also_categorized = sum(applied[rule_id] for rule_id in rule_ids)
+    await session.commit()
+    return BulkCategorized(
+        categorized=len(rows), rule_ids=rule_ids, also_categorized=also_categorized
+    )
+
+
 @router.get("/transactions", response_model=list[TransactionRead])
 async def list_transactions(
     session: Session,
     account_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
     date_from: date | None = None,
     date_to: date | None = None,
+    category_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
+    uncategorized: bool = False,
+    period: Annotated[str | None, Query(pattern=PERIOD_PATTERN)] = None,
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
 ) -> Sequence[Transaction]:
-    """Lists transactions newest-first, capped at `limit`."""
+    """Lists transactions newest-first, capped at `limit`.
+
+    `period` keeps rows transacted in that month and `uncategorized` the rows the month's
+    status counts as uncategorized; `category_id` cannot be combined with `uncategorized`."""
+    if category_id is not None and uncategorized:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="category_id and uncategorized cannot be combined",
+        )
     query = select(Transaction)
+    if category_id is not None:
+        query = query.where(Transaction.category_id == category_id)
+    if uncategorized:
+        query = query.where(is_uncategorized())
+    if period is not None:
+        query = query.where(in_month(period))
     if account_id is not None:
         query = query.where(Transaction.account_id == account_id)
     if date_from is not None:
