@@ -52,6 +52,8 @@ from app.models import (
     Category,
     CategoryRule,
     HouseholdMember,
+    ImportJob,
+    ImportJobStatus,
     PeriodState,
     Transaction,
     TransactionSplit,
@@ -82,6 +84,7 @@ from app.schemas import (
     CategoryUpdate,
     HouseholdMemberCreate,
     HouseholdMemberRead,
+    ImportJobRead,
     ImportResult,
     ReconciliationRead,
     RulesApplied,
@@ -199,6 +202,35 @@ async def import_transactions(
         raise HTTPException(status_code=exc.status, detail=detail) from exc
     await session.commit()
     return result
+
+
+@router.get("/import-jobs/{job_id}", response_model=ImportJobRead)
+async def read_import_job(job_id: IdPath, session: Session) -> ImportJob:
+    """Reads one import job: its status, and its result or error once it has finished."""
+    job = await session.get(ImportJob, job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No import job with id {job_id}",
+        )
+    return job
+
+
+@router.get("/import-jobs", response_model=list[ImportJobRead])
+async def list_import_jobs(
+    session: Session,
+    job_status: Annotated[ImportJobStatus | None, Query(alias="status")] = None,
+    account_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+) -> Sequence[ImportJob]:
+    """Lists import jobs newest-first, capped at `limit`, never loading file bytes."""
+    query = select(ImportJob)
+    if job_status is not None:
+        query = query.where(ImportJob.status == job_status)
+    if account_id is not None:
+        query = query.where(ImportJob.account_id == account_id)
+    result = await session.scalars(query.order_by(ImportJob.id.desc()).limit(limit))
+    return result.all()
 
 
 @router.get("/accounts/{account_id}/reconciliation", response_model=ReconciliationRead)
