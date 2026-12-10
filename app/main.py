@@ -1,6 +1,5 @@
 """FastAPI application and route definitions."""
 
-import hashlib
 from collections.abc import Sequence
 from datetime import date
 from typing import Annotated
@@ -38,10 +37,11 @@ from app.budget import (
     set_allocation,
 )
 from app.categories import read_for_use, require_active
-from app.continuity import chain_breaks, classify, overlap_window
-from app.db import get_session
+from app.continuity import chain_breaks
+from app.db import RETRYABLE_LOCK_ERRORS, get_session
 from app.idempotency import KeyReusedError, claim, record, request_hash
-from app.ingest import NORMALIZER_VERSION, PROFILES, import_rows, normalize_text, open_text
+from app.importer import ImportRejected, import_csv
+from app.ingest import NORMALIZER_VERSION, PROFILES, import_rows, normalize_text
 from app.models import (
     Account,
     BankName,
@@ -52,7 +52,6 @@ from app.models import (
     Category,
     CategoryRule,
     HouseholdMember,
-    ImportBatch,
     PeriodState,
     Transaction,
     TransactionSplit,
@@ -101,9 +100,6 @@ app.include_router(router)
 Session = Annotated[AsyncSession, Depends(get_session)]
 PeriodPath = Annotated[str, Path(pattern=PERIOD_PATTERN)]
 IdPath = Annotated[int, Path(ge=1, le=MAX_ID)]
-
-# Lock wait cut short by `lock_timeout`, and a deadlock the database broke by picking a loser.
-RETRYABLE_LOCK_ERRORS = frozenset({"55P03", "40P01"})
 
 
 @app.exception_handler(OperationalError)
@@ -193,153 +189,16 @@ async def import_transactions(
         )
 
     raw = await _read_bounded(file)
-
-    file_sha256 = hashlib.sha256(raw).hexdigest()
-    existing = await session.scalar(
-        select(ImportBatch).where(
-            ImportBatch.account_id == account.id, ImportBatch.file_sha256 == file_sha256
-        )
-    )
-    if existing is not None:
-        if existing.voided_at is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    f"this file was imported as batch {existing.id} and voided: "
-                    f"{existing.void_reason}; upload a fresh export"
-                ),
-            )
-        return ImportResult(
-            account_id=account.id,
-            rows_read=existing.rows_read,
-            inserted=existing.inserted,
-            skipped=existing.skipped,
-            batch_id=existing.id,
-            already_imported=True,
-            gaps_opened=None,
-            gaps_closed=None,
-            cosmetic_matches=existing.cosmetic_matches,
-            real_disagreements=existing.real_disagreements,
-            disagreements=None,
-            categorized=0,
-        )
-
-    profile = PROFILES[bank]
     try:
-        lines = open_text(raw, profile)
-    except UnicodeDecodeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"File is neither UTF-8 nor {profile.fallback_encoding or 'a known fallback'}",
-        ) from exc
-
-    # Released at commit or rollback.
-    locked = await session.scalar(select(func.pg_try_advisory_xact_lock(account.id)))
-    if not locked:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Another import for this account is in progress; retry when it finishes.",
+        result = await import_csv(
+            session, account.id, raw, file.filename or "", rows_importer=import_rows
         )
-
-    batch = ImportBatch(
-        account_id=account.id,
-        filename=file.filename or "",
-        size=len(raw),
-        file_sha256=file_sha256,
-        raw_bytes=raw,
-        bank_profile=account.bank_name,
-        normalizer_version=NORMALIZER_VERSION,
-        rows_read=0,
-        inserted=0,
-        skipped=0,
-        cosmetic_matches=0,
-        real_disagreements=0,
-    )
-    session.add(batch)
-    try:
-        await session.flush()
-    except IntegrityError as exc:
+    except ImportRejected as exc:
         await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This file is already being imported.",
-        ) from exc
-
-    before = await chain_breaks(session, account.id)
-    try:
-        summary = await import_rows(session, account, lines, import_batch_id=batch.id)
-    except NotImplementedError as exc:
-        await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_501_NOT_IMPLEMENTED,
-            detail=str(exc),
-        ) from exc
-    except ValueError as exc:
-        await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(exc),
-        ) from exc
-    except IntegrityError as exc:
-        await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                "A row in this file collided with a transaction written during the "
-                "import. Nothing was imported; retry the upload."
-            ),
-        ) from exc
-    if summary.rows_read == 0:
-        await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="File has no transactions",
-        )
-
-    report = classify(
-        before,
-        await chain_breaks(session, account.id),
-        await overlap_window(session, account.id, batch.id),
-    )
-    if report.conflicts:
-        await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "message": "The file disagrees with stored rows where they overlap. "
-                "Nothing was imported; void the stored batch to replace it.",
-                "conflicts": [
-                    {
-                        "booked_on": b.booked_on.isoformat(),
-                        "expected_before_cents": b.expected_before_cents,
-                        "actual_before_cents": b.actual_before_cents,
-                    }
-                    for b in report.conflicts
-                ],
-            },
-        )
-
-    batch.rows_read = summary.rows_read
-    batch.inserted = summary.inserted
-    batch.skipped = summary.rows_read - summary.inserted
-    batch.cosmetic_matches = summary.cosmetic
-    batch.real_disagreements = len(summary.disagreements)
-    categorized = await apply_rules(session, import_batch_id=batch.id)
+        detail = exc.detail if isinstance(exc.detail, str) else exc.detail.model_dump(mode="json")
+        raise HTTPException(status_code=exc.status, detail=detail) from exc
     await session.commit()
-    return ImportResult(
-        account_id=account.id,
-        rows_read=batch.rows_read,
-        inserted=batch.inserted,
-        skipped=batch.skipped,
-        batch_id=batch.id,
-        already_imported=False,
-        gaps_opened=report.gaps_opened,
-        gaps_closed=report.gaps_closed,
-        cosmetic_matches=batch.cosmetic_matches,
-        real_disagreements=batch.real_disagreements,
-        disagreements=list(summary.disagreements),
-        categorized=categorized,
-    )
+    return result
 
 
 @router.get("/accounts/{account_id}/reconciliation", response_model=ReconciliationRead)

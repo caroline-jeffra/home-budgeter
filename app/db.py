@@ -10,6 +10,9 @@ CONNECTION_TIMEOUTS = (
     "-c lock_timeout=5s -c statement_timeout=30s -c idle_in_transaction_session_timeout=60s"
 )
 
+# Lock wait cut short by `lock_timeout`, and a deadlock the database broke by picking a loser.
+RETRYABLE_LOCK_ERRORS = frozenset({"55P03", "40P01"})
+
 engine = create_async_engine(
     settings.database_url,
     connect_args={"options": CONNECTION_TIMEOUTS},

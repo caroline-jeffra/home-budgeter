@@ -356,6 +356,21 @@ class ImportResult(BaseModel):
     categorized: int
 
 
+class BalanceConflictItem(BaseModel):
+    """One day where the file's opening balance disagrees with the stored chain."""
+
+    booked_on: date
+    expected_before_cents: int
+    actual_before_cents: int
+
+
+class BalanceConflict(BaseModel):
+    """The detail of a 409 when a file disagrees with stored rows where they overlap."""
+
+    message: str
+    conflicts: list[BalanceConflictItem]
+
+
 class ReconciliationRead(BaseModel):
     """An account's balance chain: whether it is continuous, and where it is not."""
 
