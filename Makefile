@@ -28,7 +28,7 @@ dev: ## Full setup (dependencies, files, database, migrations), then check
 sync: ## Install dependencies
 	uv sync
 
-env-check: | .env ## Fail if .env has a missing, empty, duplicated or quoted POSTGRES_PASSWORD or API_TOKEN
+env-check: | .env ## Fail if POSTGRES_PASSWORD or API_TOKEN in .env is unusable, or .env.test has another password
 	@set -eu; \
 	for name in POSTGRES_PASSWORD API_TOKEN; do \
 	  n=$$(awk -v p="$$name=" 'index($$0, p) == 1 { n++ } END { print n + 0 }' .env); \
@@ -38,11 +38,20 @@ env-check: | .env ## Fail if .env has a missing, empty, duplicated or quoted POS
 	  fi; \
 	  value=$$(awk -v p="$$name=" 'index($$0, p) == 1 { print substr($$0, length(p) + 1) }' .env); \
 	  case "$$value" in \
-	    ''|*[[:space:]]*|*\'*|*\"*) \
-	      echo "make: $$name in .env is empty or contains spaces or quotes; fix .env" >&2; \
+	    ''|*[!A-Za-z0-9._~-]*) \
+	      echo "make: $$name in .env is empty or has characters other than letters, digits and . _ ~ -; fix .env" >&2; \
 	      exit 1;; \
 	  esac; \
-	done
+	done; \
+	if [ -f .env.test ]; then \
+	  pw=$$(awk 'index($$0, "POSTGRES_PASSWORD=") == 1 { print substr($$0, 19) }' .env); \
+	  PW="$$pw" awk 'BEGIN { needle = ":" ENVIRON["PW"] "@" } \
+	    index($$0, "DATABASE_URL=") == 1 && index($$0, needle) { found = 1 } \
+	    END { exit !found }' .env.test || { \
+	    echo "make: the password in .env.test does not match POSTGRES_PASSWORD in .env; delete .env.test and run make again" >&2; \
+	    exit 1; \
+	  }; \
+	fi
 
 .env: | .env.example
 	@set -eu; \
@@ -79,7 +88,7 @@ docker-compose.override.yml:
 	@set -eu; \
 	tmp=$$(mktemp docker-compose.override.tmp.XXXXXX); \
 	trap 'rm -f "$$tmp"' EXIT; \
-	printf 'services:\n  db:\n    ports:\n      - "5432:5432"\n' > "$$tmp"; \
+	printf 'services:\n  db:\n    ports:\n      - "127.0.0.1:5432:5432"\n' > "$$tmp"; \
 	chmod 644 "$$tmp"; \
 	mv "$$tmp" docker-compose.override.yml
 
@@ -98,6 +107,15 @@ db: | $(SETUP) ## Start Postgres and make sure the budget_test database exists
 	  exit 1; \
 	fi; \
 	docker compose up -d --wait db; \
+	tries=0; \
+	until docker compose exec -T db pg_isready -q -U budget -h 127.0.0.1; do \
+	  tries=$$((tries + 1)); \
+	  if [ "$$tries" -ge 30 ]; then \
+	    echo "make: Postgres did not accept connections within 30 seconds" >&2; \
+	    exit 1; \
+	  fi; \
+	  sleep 1; \
+	done; \
 	found=$$(docker compose exec -T db psql -U budget -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'budget_test'"); \
 	if [ "$$found" = 1 ]; then \
 	  echo "budget_test already exists"; \

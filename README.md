@@ -174,7 +174,7 @@ On a fresh clone this does everything, in order, and stops at the first failure:
 1. Installs the dependencies (`uv sync`).
 2. Generates `.env` from `.env.example` with a random `POSTGRES_PASSWORD` (also placed in `DATABASE_URL`) and a random `API_TOKEN`, both from `openssl rand -hex 32`.
 3. Generates `.env.test` from `.env.test.example` with the same password, so the tests use `budget_test` and never your development data.
-4. Generates `docker-compose.override.yml`, which publishes the database on `localhost:5432`.
+4. Generates `docker-compose.override.yml`, which publishes the database on `localhost:5432` only (bound to `127.0.0.1`, so other machines cannot reach it).
 5. Checks that `.env` has exactly one non-empty `POSTGRES_PASSWORD` and `API_TOKEN` line, free of quotes and spaces.
 6. Starts Postgres and creates the `budget_test` database if it is missing.
 7. Applies the migrations to the development database.
@@ -189,7 +189,7 @@ A file that already exists is never overwritten, so running `make dev` again cha
 | `make` or `make help` | Lists the targets |
 | `make dev` | Full setup as above, then `make check` |
 | `make sync` | Installs the dependencies |
-| `make env-check` | Fails if `.env` has a missing, empty, duplicated or quoted `POSTGRES_PASSWORD` or `API_TOKEN` |
+| `make env-check` | Fails if `POSTGRES_PASSWORD` or `API_TOKEN` in `.env` is missing, empty, duplicated or has characters other than letters, digits and `. _ ~ -`, or if `.env.test` holds a different password |
 | `make db` | Starts Postgres and creates `budget_test` if it is missing |
 | `make migrate` | Applies the migrations to the development database; nothing migrates on startup, so run it after any pull that adds a migration |
 | `make check` | Runs ruff, the format check, mypy and pytest |
@@ -200,6 +200,7 @@ Each of `db`, `migrate`, `check`, `test` and `run` creates any missing generated
 
 **Setup problems**
 
+- **`.env.test` does not match `.env`.** If `.env` was deleted and regenerated, `.env.test` still holds the old password and `make` stops with a message saying so. Delete `.env.test` and run `make dev` again.
 - **Port 5432 is busy.** Starting the database fails with Docker's own bind error. Change the host port in `docker-compose.override.yml`, and the port in `DATABASE_URL` in both `.env` and `.env.test`.
 - **Password authentication failed.** If `make migrate` or the tests fail with a password authentication error, the Postgres volume was created with an older password than the one in `.env`. `make db` does not notice, because it talks to Postgres inside the container. `docker compose down -v` fixes it by deleting the volume and all local data, so only run it when you are happy to lose that data; the Makefile never runs it.
 

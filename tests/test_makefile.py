@@ -76,7 +76,7 @@ def test_generates_all_three_files(work: Path) -> None:
         "DATABASE_URL": f"postgresql+psycopg://budget:{password}@localhost:5432/budget_test"
     }
     override = (work / "docker-compose.override.yml").read_text()
-    assert '"5432:5432"' in override
+    assert '"127.0.0.1:5432:5432"' in override
 
     for name in (".env", ".env.test"):
         assert stat.S_IMODE((work / name).stat().st_mode) == 0o600
@@ -115,8 +115,10 @@ def test_second_run_changes_nothing(work: Path) -> None:
 
 
 def test_existing_env_test_is_kept_even_when_inputs_are_newer(work: Path) -> None:
+    """A hand-edited .env.test is kept as long as its password still matches .env."""
     seed_env(work)
-    (work / ".env.test").write_text("SOMETHING=else\n")
+    edited = f"SOMETHING=else\nDATABASE_URL=postgresql+psycopg://budget:{SENTINEL_PW}@localhost:5433/mine\n"
+    (work / ".env.test").write_text(edited)
     os.utime(work / ".env.test", (1_000_000_000, 1_000_000_000))
     for name in (".env", ".env.example", ".env.test.example", "Makefile"):
         os.utime(work / name, None)
@@ -124,7 +126,7 @@ def test_existing_env_test_is_kept_even_when_inputs_are_newer(work: Path) -> Non
     result = run_make(work, *FILE_TARGETS)
 
     assert result.returncode == 0, output(result)
-    assert (work / ".env.test").read_text() == "SOMETHING=else\n"
+    assert (work / ".env.test").read_text() == edited
 
 
 def test_existing_override_is_kept(work: Path) -> None:
@@ -169,6 +171,10 @@ def broken_env(variant: str) -> str:
         "blank-password": good.replace(SENTINEL_PW, "   "),
         "quoted-password": good.replace(SENTINEL_PW, f'"{SENTINEL_PW}"'),
         "export-password": good.replace("POSTGRES_PASSWORD", "export POSTGRES_PASSWORD"),
+        "at-sign-password": good.replace(SENTINEL_PW, "pass@word"),
+        "slash-password": good.replace(SENTINEL_PW, "pass/word"),
+        "dollar-password": good.replace(SENTINEL_PW, "pass$word"),
+        "hash-password": good.replace(SENTINEL_PW, "pass#word"),
     }[variant]
 
 
@@ -181,6 +187,10 @@ def broken_env(variant: str) -> str:
         "blank-password",
         "quoted-password",
         "export-password",
+        "at-sign-password",
+        "slash-password",
+        "dollar-password",
+        "hash-password",
     ],
 )
 def test_bad_password_is_refused_before_env_test_exists(work: Path, variant: str) -> None:
@@ -202,6 +212,52 @@ def test_empty_token_is_refused_by_name(work: Path) -> None:
     assert result.returncode != 0
     assert "API_TOKEN" in result.stderr
     assert SENTINEL_PW not in output(result)
+
+
+def test_a_token_with_a_url_breaking_character_is_refused(work: Path) -> None:
+    (work / ".env").write_text(
+        f"DATABASE_URL=x\nPOSTGRES_PASSWORD={SENTINEL_PW}\nAPI_TOKEN=tok%en\n"
+    )
+
+    result = run_make(work, "env-check")
+
+    assert result.returncode != 0
+    assert "API_TOKEN" in result.stderr
+
+
+def test_safe_punctuation_in_a_secret_is_accepted(work: Path) -> None:
+    seed_env(work, password="Abc-123_x.y~z", token="tok-en_1.2~3")
+
+    assert run_make(work, "env-check").returncode == 0
+
+
+def test_an_env_test_with_another_password_is_refused(work: Path) -> None:
+    """Regenerating .env must not leave a stale .env.test silently failing the tests."""
+    seed_env(work)
+    stale = (work / ".env.test.example").read_text().replace(":POSTGRES_PASSWORD@", ":oldpassword@")
+    (work / ".env.test").write_text(stale)
+
+    result = run_make(work, "env-check")
+
+    assert result.returncode != 0
+    assert ".env.test" in result.stderr
+    assert SENTINEL_PW not in output(result)
+    assert "oldpassword" not in output(result)
+    assert (work / ".env.test").read_text() == stale
+
+
+def test_an_env_test_made_from_env_passes_the_check(work: Path) -> None:
+    seed_env(work)
+    assert run_make(work, *FILE_TARGETS).returncode == 0
+
+    assert run_make(work, "env-check").returncode == 0
+
+
+def test_temporary_files_are_git_ignored() -> None:
+    ignored = (REPO / ".gitignore").read_text().splitlines()
+
+    for pattern in (".env.tmp.*", ".env.test.tmp.*", "docker-compose.override.tmp.*"):
+        assert pattern in ignored
 
 
 def test_env_check_passes_on_a_complete_env(work: Path) -> None:
