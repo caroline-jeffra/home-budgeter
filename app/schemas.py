@@ -3,7 +3,14 @@
 from datetime import date, datetime
 from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from app.continuity import ChainBreak
 from app.ingest import Disagreement
@@ -167,6 +174,34 @@ class TransactionCategorize(BaseModel):
 
     category_id: Id | None
     learn: bool = True
+
+
+class BulkCategorize(BaseModel):
+    """One category for up to 500 transactions; a null category clears them.
+
+    With a category, `learn` (default true) saves an exact rule per distinct description."""
+
+    transaction_ids: Annotated[list[Id], Field(min_length=1, max_length=500)]
+    category_id: Id | None
+    learn: bool = True
+
+    @field_validator("transaction_ids")
+    @classmethod
+    def _no_repeats(cls, ids: list[int]) -> list[int]:
+        if len(set(ids)) != len(ids):
+            raise ValueError("transaction_ids must not repeat an id")
+        return ids
+
+
+class BulkCategorized(BaseModel):
+    """How a bulk categorization went.
+
+    `categorized` counts the rows in the request, `rule_ids` the rules it learned, and
+    `also_categorized` the rows outside the request that those rules took in that run."""
+
+    categorized: int
+    rule_ids: list[int]
+    also_categorized: int
 
 
 class TransactionRead(BaseModel):

@@ -71,6 +71,8 @@ from app.schemas import (
     BudgetPeriodRead,
     BudgetPeriodUpdate,
     BudgetStatus,
+    BulkCategorize,
+    BulkCategorized,
     CardCreate,
     CardCreated,
     CardRead,
@@ -755,6 +757,89 @@ async def categorize_transaction(
         **TransactionRead.model_validate(transaction).model_dump(),
         rule_id=rule_id,
         also_categorized=also_categorized,
+    )
+
+
+@router.post("/transactions/categorize", response_model=BulkCategorized)
+async def categorize_transactions(payload: BulkCategorize, session: Session) -> BulkCategorized:
+    """Sets or clears one category on many transactions, all or nothing.
+
+    Checks run in this order: unknown category 404, unknown transactions 404, deactivated
+    category 409, split transactions 409; the detail lists the ids at fault. The rows are
+    locked in id order, changed together, then an exact rule is learned per distinct
+    description in sorted order and the rules run once, all in one commit."""
+    category = None
+    if payload.category_id is not None:
+        category = await read_for_use(session, payload.category_id)
+        if category is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No category with id {payload.category_id}",
+            )
+    rows = (
+        await session.scalars(
+            select(Transaction)
+            .where(Transaction.id.in_(payload.transaction_ids))
+            .order_by(Transaction.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).all()
+    unknown = sorted(set(payload.transaction_ids) - {row.id for row in rows})
+    if unknown:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No transactions with ids {', '.join(map(str, unknown))}",
+        )
+    if category is not None:
+        require_active(category)
+    split_up = sorted(
+        (
+            await session.scalars(
+                select(TransactionSplit.transaction_id)
+                .where(TransactionSplit.transaction_id.in_(payload.transaction_ids))
+                .group_by(TransactionSplit.transaction_id)
+                .having(func.count() > 1)
+            )
+        ).all()
+    )
+    if split_up:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Transactions {', '.join(map(str, split_up))} are split across categories; "
+                "edit their splits instead"
+            ),
+        )
+
+    for row in rows:
+        row.category_id = payload.category_id
+        row.categorized_by = CategorizedBy.MANUAL
+    await session.execute(
+        update(TransactionSplit)
+        .where(TransactionSplit.transaction_id.in_(payload.transaction_ids))
+        .values(category_id=payload.category_id)
+        .execution_options(synchronize_session=False)
+    )
+    await session.flush()
+
+    rule_ids: list[int] = []
+    also_categorized = 0
+    if payload.learn and payload.category_id is not None:
+        by_description: dict[str, Transaction] = {}
+        for row in rows:
+            if row.description:
+                by_description.setdefault(row.description, row)
+        for description in sorted(by_description):
+            rule_id = await learn_rule(session, by_description[description])
+            if rule_id is not None:
+                rule_ids.append(rule_id)
+        if rule_ids:
+            applied = await apply_rules_by_rule(session)
+            also_categorized = sum(applied[rule_id] for rule_id in rule_ids)
+    await session.commit()
+    return BulkCategorized(
+        categorized=len(rows), rule_ids=rule_ids, also_categorized=also_categorized
     )
 
 
