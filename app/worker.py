@@ -36,6 +36,14 @@ KEEPALIVES = {
 RunNext = Callable[[AsyncSession], Awaitable[RunOutcome | None]]
 
 
+def backoff(failures: int, initial: float, cap: float) -> float:
+    """Seconds to wait after that many errors in a row: doubling from `initial`, up to `cap`.
+
+    The exponent is bounded, so a long outage cannot overflow the arithmetic."""
+    doublings = min(max(failures, 1) - 1, 32)
+    return min(initial * float(2**doublings), cap)
+
+
 def listen_dsn() -> str:
     """The configured database URL as a plain psycopg connection string, password included."""
     url = make_url(settings.database_url).set(drivername="postgresql")
@@ -90,7 +98,7 @@ class Worker:
                     failures = 0
                 except Exception:
                     failures += 1
-                    delay = min(self._retry_initial * 2 ** (failures - 1), self._retry_cap)
+                    delay = backoff(failures, self._retry_initial, self._retry_cap)
                     logger.exception("worker error; trying again in %.1f s", delay)
                     await self._close_listen()
                     await self._sleep(delay)

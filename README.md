@@ -70,7 +70,8 @@ Neither job endpoint ever returns the file's bytes, and finished jobs are kept a
 | Lock timeout or deadlock | counted failure, retried | `409` |
 | Statement timeout | counted failure, retried | `500` |
 | A row collides with a concurrent write | counted failure, retried | `409` |
-| Any other exception | counted failure, retried | `500` |
+| The database refuses a value in the file, such as a NUL character | `failed` | `422` |
+| Any other exception | counted failure, retried; a database error is stored as the driver's message only, never the statement or its row values, and every detail is capped at 500 characters | `500` |
 
 **Retries, the lease and ordering**
 

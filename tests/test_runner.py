@@ -7,13 +7,13 @@ from unittest.mock import ANY
 
 import pytest
 from sqlalchemy import func, select, text
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import DataError, IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.importer import ImportRejected, import_csv
 from app.jobs import enqueue_import
 from app.models import BankName, ImportBatch, ImportJob, ImportJobStatus, Transaction
-from app.runner import RunOutcome, run_next
+from app.runner import MAX_DETAIL_CHARS, RunOutcome, run_next
 from app.void import void_batch
 from tests.factories import make_account
 from tests.test_continuity import NEXT_LINE, RESTATED_TRTP_LINE
@@ -353,6 +353,59 @@ async def test_an_unexpected_exception_is_retried_and_fails_with_500_on_the_thir
     assert await stored(session, account_id) == (0, 0)
     raw = await session.scalar(select(ImportJob.raw_bytes).where(ImportJob.id == job.id))
     assert raw is None
+
+
+ROW_VALUES = {"description": "ALBERT HEIJN 1234 AMSTERDAM", "amount_cents": -4599}
+
+
+async def test_a_value_the_database_cannot_store_fails_with_422_and_is_not_retried(
+    session: AsyncSession,
+) -> None:
+    account = await make_account(session, bank_name="abn_amro")
+    account_id = account.id
+    refused = DataError(
+        "INSERT INTO transactions", ROW_VALUES, Exception("text fields cannot contain NUL")
+    )
+    importer = partial(import_csv, rows_importer=raising(refused))
+
+    outcome, job = await run_upload(session, account_id, csv_bytes(TWO_ROWS), importer=importer)
+
+    assert outcome is RunOutcome.FAILED
+    assert (job.status, job.failures) == (FAILED, 0)
+    assert job.error == {
+        "status": 422,
+        "detail": "The file holds a value the database cannot store: "
+        "text fields cannot contain NUL",
+    }
+    assert await stored(session, account_id) == (0, 0)
+
+
+async def test_an_unexpected_database_error_stores_no_statement_or_row_values(
+    session: AsyncSession,
+) -> None:
+    account = await make_account(session, bank_name="abn_amro")
+    account_id = account.id
+    broken = ProgrammingError(
+        "INSERT INTO transactions", ROW_VALUES, Exception("column does not exist")
+    )
+    importer = partial(import_csv, rows_importer=raising(broken))
+
+    outcome, job = await run_upload(session, account_id, csv_bytes(TWO_ROWS), importer=importer)
+
+    assert outcome is RunOutcome.RETRIED
+    assert job.error == {"status": 500, "detail": "ProgrammingError: column does not exist"}
+
+
+async def test_a_stored_error_detail_is_capped(session: AsyncSession) -> None:
+    account = await make_account(session, bank_name="abn_amro")
+    account_id = account.id
+    importer = partial(import_csv, rows_importer=raising(RuntimeError("x" * 5000)))
+
+    _, job = await run_upload(session, account_id, csv_bytes(TWO_ROWS), importer=importer)
+
+    assert job.error is not None
+    assert len(job.error["detail"]) == MAX_DETAIL_CHARS
+    assert job.error["detail"].endswith("…")
 
 
 async def test_a_retried_job_then_imports_once_the_cause_is_gone(session: AsyncSession) -> None:

@@ -18,7 +18,7 @@ from app.db import engine
 from app.jobs import claim_job, enqueue_import, fail_counted, seconds_until_claimable
 from app.models import ImportJobStatus
 from app.runner import RunOutcome, run_next
-from app.worker import Worker, logger
+from app.worker import Worker, backoff, logger
 from tests.real_commits import RealDb
 from tests.test_ingest import TWO_ROWS
 from tests.test_runner import csv_bytes
@@ -197,6 +197,17 @@ async def test_a_drain_that_raises_once_is_logged_and_the_loop_carries_on(
 
     assert any(r.exc_info and "restarting" in str(r.exc_info[1]) for r in caplog.records)
     worker.stop()
+
+
+@pytest.mark.parametrize(
+    ("failures", "seconds"),
+    [(1, 1.0), (2, 2.0), (3, 4.0), (5, 16.0), (6, 30.0), (2000, 30.0), (10**6, 30.0)],
+)
+async def test_backoff_doubles_from_the_initial_delay_up_to_the_cap(
+    failures: int, seconds: float
+) -> None:
+    """A long outage must not overflow: the 1,025th failure used to end the worker."""
+    assert backoff(failures, 1.0, 30.0) == seconds
 
 
 async def test_a_loop_that_keeps_failing_waits_longer_each_time(real: RealDb) -> None:
