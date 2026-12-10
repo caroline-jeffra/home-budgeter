@@ -88,4 +88,11 @@ jobs:
                     code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $API_TOKEN" "$BASE_URL/accounts")
                     [ "$code" = "200" ] || { echo "FAIL: authenticated /accounts gave $code, want 200"; exit 1; }
 
-                    echo "gate: all three checks passed"
+                    # Without a worker, accepted uploads would sit queued with no error anywhere.
+                    sleep 5
+                    worker=$(docker compose ps -q worker)
+                    [ -n "$worker" ] || { echo "FAIL: the worker service has no container"; exit 1; }
+                    state=$(docker inspect --format '{{.State.Status}} {{.RestartCount}}' "$worker")
+                    [ "$state" = "running 0" ] || { echo "FAIL: worker is '$state', want 'running 0'"; docker compose logs --tail 20 worker; exit 1; }
+
+                    echo "gate: all four checks passed"

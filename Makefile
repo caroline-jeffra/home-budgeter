@@ -11,7 +11,7 @@ MAKEFLAGS += --no-print-directory
 # .env.test is made. Order-only, so an existing file is never touched.
 SETUP := env-check .env.test docker-compose.override.yml
 
-.PHONY: help dev sync env-check db migrate check test run
+.PHONY: help dev sync env-check db migrate check test run worker
 
 help: ## List the targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-z-]+:.*## / { printf "  %-10s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -138,3 +138,6 @@ test: | $(SETUP) ## Run pytest only
 
 run: | $(SETUP) ## Start the development server with reload
 	uv run uvicorn app.main:app --reload
+
+worker: | $(SETUP) ## Run the background import worker
+	uv run python -m app.worker

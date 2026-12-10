@@ -1,3 +1,15 @@
+# The API and the worker run the same image: one build, two commands.
+x-backend: &backend
+  build: .
+  image: home-budgeter:latest
+  environment:
+    - DATABASE_URL=postgresql+psycopg://budget:${POSTGRES_PASSWORD}@db:5432/budget
+    - API_TOKEN=${API_TOKEN}
+  depends_on:
+    db:
+      condition: service_healthy
+  restart: unless-stopped
+
 services:
   db:
     image: postgres:16
@@ -15,15 +27,15 @@ services:
     restart: unless-stopped
 
   api:
-    build: .
-    environment:
-      - DATABASE_URL=postgresql+psycopg://budget:${POSTGRES_PASSWORD}@db:5432/budget
-      - API_TOKEN=${API_TOKEN}
-    depends_on:
-      db:
-        condition: service_healthy
-    restart: unless-stopped
-  
+    <<: *backend
+
+  # Runs queued CSV imports. A stop waits up to 60 s so a deploy normally lets the job
+  # in hand finish.
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.worker"]
+    stop_grace_period: 60s
+
   caddy:
     image: caddy:2
     ports:
