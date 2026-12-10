@@ -138,7 +138,9 @@ class CategoryRuleCreate(BaseModel):
 
 
 class CategoryRuleRead(BaseModel):
-    """A rule as returned to the client."""
+    """A rule as returned to the client.
+
+    `active` is false while the rule's category is deactivated, when it categorizes nothing."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -148,6 +150,7 @@ class CategoryRuleRead(BaseModel):
     match_type: MatchType
     times_applied: int
     source_transaction_id: int | None
+    active: bool
 
 
 class RulesApplied(BaseModel):

@@ -421,8 +421,21 @@ async def list_categories(session: Session, include_archived: bool = False) -> S
     return result.all()
 
 
+def _rule_read(rule: CategoryRule, *, active: bool) -> CategoryRuleRead:
+    """A rule with whether its category is active, which is not a column of the rule."""
+    return CategoryRuleRead(
+        id=rule.id,
+        category_id=rule.category_id,
+        match_token=rule.match_token,
+        match_type=rule.match_type,
+        times_applied=rule.times_applied,
+        source_transaction_id=rule.source_transaction_id,
+        active=active,
+    )
+
+
 @router.post("/category-rules", response_model=CategoryRuleRead, status_code=201)
-async def create_category_rule(payload: CategoryRuleCreate, session: Session) -> CategoryRule:
+async def create_category_rule(payload: CategoryRuleCreate, session: Session) -> CategoryRuleRead:
     """Creates a rule on the normalized form of `match_token`; a duplicate is a 409."""
     token = normalize_text(payload.match_token)
     if not token:
@@ -453,13 +466,26 @@ async def create_category_rule(payload: CategoryRuleCreate, session: Session) ->
             detail=f"A {payload.match_type.value} rule for {token!r} already exists",
         ) from exc
     await session.refresh(rule)
-    return rule
+    return _rule_read(rule, active=True)
 
 
 @router.get("/category-rules", response_model=list[CategoryRuleRead])
-async def list_category_rules(session: Session) -> Sequence[CategoryRule]:
-    """Lists all rules in the order they are tried, strongest first."""
-    return sorted((await session.scalars(select(CategoryRule))).all(), key=precedence)
+async def list_category_rules(session: Session) -> list[CategoryRuleRead]:
+    """Lists all rules in the order they are tried, strongest first.
+
+    `active` is false for a rule whose category is deactivated; it is read from a join, so
+    it is never stale."""
+    rows = (
+        await session.execute(
+            select(CategoryRule, Category.archived_at.is_(None))
+            .join(Category, Category.id == CategoryRule.category_id)
+            .execution_options(populate_existing=True)
+        )
+    ).all()
+    return [
+        _rule_read(rule, active=active)
+        for rule, active in sorted(rows, key=lambda row: precedence(row[0]))
+    ]
 
 
 @router.delete("/category-rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
