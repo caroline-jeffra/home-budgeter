@@ -247,5 +247,20 @@ def test_help_lists_the_targets(work: Path) -> None:
     result = run_make(work)
 
     assert result.returncode == 0, output(result)
-    for target in ("help", "sync", "env-check"):
+    for target in ("help", "dev", "sync", "env-check", "db", "migrate", "check", "test", "run"):
         assert re.search(rf"^\s+{target}\s+\S", result.stdout, re.MULTILINE)
+
+
+def test_dev_runs_its_steps_in_order(work: Path) -> None:
+    result = run_make(work, "-n", "dev")
+
+    assert result.returncode == 0, output(result)
+    steps = re.findall(r"^\S*make (\S.*)$", result.stdout, re.MULTILINE)
+    assert steps == [
+        "sync",
+        ".env.test docker-compose.override.yml",
+        "env-check",
+        "db",
+        "migrate",
+        "check",
+    ]

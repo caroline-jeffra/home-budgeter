@@ -7,10 +7,23 @@ SHELL := /bin/bash
 MAKEFLAGS += --no-print-directory
 .DEFAULT_GOAL := help
 
-.PHONY: help sync env-check
+# Everything a target needs before it runs, in order: .env is generated, checked, then
+# .env.test is made. Order-only, so an existing file is never touched.
+SETUP := env-check .env.test docker-compose.override.yml
+
+.PHONY: help dev sync env-check db migrate check test run
 
 help: ## List the targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-z-]+:.*## / { printf "  %-10s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+
+dev: ## Full setup (dependencies, files, database, migrations), then check
+	@$(MAKE) sync
+	@$(MAKE) .env.test docker-compose.override.yml
+	@$(MAKE) env-check
+	@$(MAKE) db
+	@$(MAKE) migrate
+	@$(MAKE) check
+	@echo "Setup complete. Run 'make run', then open http://localhost:8000/docs for the API docs."
 
 sync: ## Install dependencies
 	uv sync
@@ -69,3 +82,41 @@ docker-compose.override.yml:
 	printf 'services:\n  db:\n    ports:\n      - "5432:5432"\n' > "$$tmp"; \
 	chmod 644 "$$tmp"; \
 	mv "$$tmp" docker-compose.override.yml
+
+db: | $(SETUP) ## Start Postgres and make sure the budget_test database exists
+	@set -eu; \
+	docker info >/dev/null 2>&1 || { echo "make: Docker is not running; start Docker and try again" >&2; exit 1; }; \
+	v=$$(docker compose version --short 2>/dev/null) || v=; \
+	v=$${v#v}; \
+	IFS=. read -r a b c _ <<< "$$v"; \
+	c=$${c%%[!0-9]*}; \
+	case "$${a:-x}.$${b:-x}.$${c:-x}" in \
+	  *[!0-9.]*) a=0; b=0; c=0;; \
+	esac; \
+	if [ $$((a * 1000000 + b * 1000 + c)) -lt 2001001 ]; then \
+	  echo "make: Docker Compose 2.1.1 or later is required (found '$$v')" >&2; \
+	  exit 1; \
+	fi; \
+	docker compose up -d --wait db; \
+	found=$$(docker compose exec -T db psql -U budget -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'budget_test'"); \
+	if [ "$$found" = 1 ]; then \
+	  echo "budget_test already exists"; \
+	else \
+	  docker compose exec -T db psql -U budget -d postgres -c 'CREATE DATABASE budget_test OWNER budget;' >/dev/null; \
+	  echo "budget_test created"; \
+	fi
+
+migrate: | $(SETUP) ## Apply migrations to the development database
+	uv run alembic upgrade head
+
+check: | $(SETUP) ## Run ruff, the format check, mypy and pytest
+	uv run ruff check .
+	uv run ruff format --check .
+	uv run mypy
+	uv run pytest
+
+test: | $(SETUP) ## Run pytest only
+	uv run pytest
+
+run: | $(SETUP) ## Start the development server with reload
+	uv run uvicorn app.main:app --reload
