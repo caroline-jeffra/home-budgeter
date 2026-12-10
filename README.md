@@ -159,88 +159,50 @@ Enum-like columns are `VARCHAR` with a CHECK constraint instead of a native Post
 To run locally, the following are required:
 
 - uv
-- Docker (with Compose v2)
+- Docker with Compose 2.1.1 or later
+- make
+- openssl
 
 **Setup**
 
-Run 
-
 ```bash
-uv sync
+make dev
 ```
 
-Make a local .env
+On a fresh clone this does everything, in order, and stops at the first failure:
 
-```bash
-cp .env.example .env
-```
+1. Installs the dependencies (`uv sync`).
+2. Generates `.env` from `.env.example` with a random `POSTGRES_PASSWORD` (also placed in `DATABASE_URL`) and a random `API_TOKEN`, both from `openssl rand -hex 32`.
+3. Generates `.env.test` from `.env.test.example` with the same password, so the tests use `budget_test` and never your development data.
+4. Generates `docker-compose.override.yml`, which publishes the database on `localhost:5432` only (bound to `127.0.0.1`, so other machines cannot reach it).
+5. Checks that `.env` has exactly one non-empty `POSTGRES_PASSWORD` and `API_TOKEN` line, free of quotes and spaces.
+6. Starts Postgres and creates the `budget_test` database if it is missing.
+7. Applies the migrations to the development database.
+8. Runs the code checks and the tests.
 
-Generate a password for Postgres and set it in the .env as `POSTGRES_PASSWORD` and within the `DATABASE_URL` at `postgresql+psycopg://budget:<POSTGRES_PASSWORD>@localhost:5432/budget`
+A file that already exists is never overwritten, so running `make dev` again changes none of the three generated files. The secrets are never printed. Every endpoint except `/health` requires `Authorization: Bearer <API_TOKEN>`, and the tests authenticate with the same variable.
 
-```bash
-openssl rand -hex 32 
-```
+**Targets**
 
-Generate a second value for `API_TOKEN` and set it in the .env. Every endpoint except `/health` requires it as `Authorization: Bearer <API_TOKEN>`, and the tests authenticate with the same variable, so leaving it empty fails the authenticated tests with a 401.
+| Target | What it does |
+| --- | --- |
+| `make` or `make help` | Lists the targets |
+| `make dev` | Full setup as above, then `make check` |
+| `make sync` | Installs the dependencies |
+| `make env-check` | Fails if `POSTGRES_PASSWORD` or `API_TOKEN` in `.env` is missing, empty, duplicated or has characters other than letters, digits and `. _ ~ -`, or if `.env.test` holds a different password |
+| `make db` | Starts Postgres and creates `budget_test` if it is missing |
+| `make migrate` | Applies the migrations to the development database; nothing migrates on startup, so run it after any pull that adds a migration |
+| `make check` | Runs ruff, the format check, mypy and pytest |
+| `make test` | Runs pytest only |
+| `make run` | Starts the development server with reload |
 
-```bash
-openssl rand -hex 32
-```
+Each of `db`, `migrate`, `check`, `test` and `run` creates any missing generated file and runs the `.env` check first. After `make run`, the API is available at http://localhost:8000/docs
 
-Create a local override for Docker's database ports
+**Setup problems**
 
-```bash
-touch docker-compose.override.yml
-```
-
-With the following content:
-
-```yml
-services:
-  db:
-    ports:
-      - "5432:5432"
-```
-
-Spin up the project in Docker
-
-```bash
-docker compose up -d db
-```
-
-Apply the migrations to the development database. Nothing migrates on startup, so this is needed on a fresh machine and after any pull that adds a migration.
-
-```bash
-uv run alembic upgrade head
-```
-
-Make a local test config
-
-```bash
-cp .env.test.example .env.test
-```
-
-Set the same `POSTGRES_PASSWORD` you used above. This and `tests/__init__.py` keep the test suite pointed at `budget_test` instead of your development data.
-
-Create the test database. Compose only creates `budget`, so `budget_test` is made once per machine; the suite builds and tears down its schema with Alembic on every run.
-
-```bash
-docker compose exec db psql -U budget -d postgres -c 'CREATE DATABASE budget_test OWNER budget;'
-```
-
-Finally run the tests and code checks
-
-```bash
-uv run ruff check && uv run mypy && uv run pytest 
-```
-
-Boot the app
-
-```bash
-uv run uvicorn app.main:app --reload
-```
-
-The API will be available at http://localhost:8000/docs
+- **`.env.test` does not match `.env`.** If `.env` was deleted and regenerated, `.env.test` still holds the old password and `make` stops with a message saying so. Delete `.env.test` and run `make dev` again.
+- **Port 5432 is busy.** Starting the database fails with Docker's own bind error. Change the host port in `docker-compose.override.yml`, and the port in `DATABASE_URL` in both `.env` and `.env.test`.
+- **Password authentication failed.** If `make migrate` or the tests fail with a password authentication error, the Postgres volume was created with an older password than the one in `.env`. `make db` does not notice, because it talks to Postgres inside the container. `docker compose down -v` fixes it by deleting the volume and all local data, so only run it when you are happy to lose that data; the Makefile never runs it.
 
 **Deployment Topology**
 
