@@ -1,6 +1,5 @@
 """Tests for category rules: matching, precedence, applying and the endpoints."""
 
-import io
 from datetime import datetime
 
 import pytest
@@ -22,6 +21,7 @@ from tests.factories import (
     make_split,
     make_transaction,
 )
+from tests.import_helpers import csv_upload, upload_and_run
 from tests.test_ingest import TWO_ROWS
 
 AUTH = {"Authorization": f"Bearer {settings.api_token}"}
@@ -337,11 +337,7 @@ async def test_an_import_runs_the_rules_over_its_new_rows(
     rule = await make_rule(session, match_token="kiosk")
     earlier = await make_transaction(session, account, description="kiosk")
 
-    response = await client.post(
-        f"/accounts/{account.id}/import",
-        files={"file": ("export.csv", io.BytesIO("\r\n".join(TWO_ROWS).encode()), "text/csv")},
-        headers=AUTH,
-    )
+    response = await upload_and_run(client, session, account.id, csv_upload(TWO_ROWS))
 
     assert response.status_code == 200
     assert response.json()["categorized"] == 1
@@ -362,11 +358,7 @@ async def test_an_import_leaves_a_row_uncategorized_when_only_a_dormant_rule_mat
     retired = await make_category(session, archived_at=datetime(2026, 5, 1))
     await make_rule(session, retired, match_token="kiosk")
 
-    response = await client.post(
-        f"/accounts/{account.id}/import",
-        files={"file": ("export.csv", io.BytesIO("\r\n".join(TWO_ROWS).encode()), "text/csv")},
-        headers=AUTH,
-    )
+    response = await upload_and_run(client, session, account.id, csv_upload(TWO_ROWS))
 
     assert response.json()["categorized"] == 0
 

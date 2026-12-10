@@ -17,7 +17,8 @@ from app.continuity import (
 from app.ingest import import_rows
 from app.models import Account, ImportBatch, Transaction
 from tests.factories import make_account, make_import_batch, make_transaction
-from tests.test_ingest import AUTH, BEA_LINE, HEADER, TRTP_LINE, _csv_upload
+from tests.import_helpers import AUTH, csv_upload, upload_and_run
+from tests.test_ingest import BEA_LINE, HEADER, TRTP_LINE
 
 # Continues TRTP_LINE: opens at its closing balance, 236.04.
 NEXT_LINE = (
@@ -131,18 +132,18 @@ async def test_overlap_is_the_span_of_stored_rows_inside_the_batch(
     )
 
 
-async def _upload(client: AsyncClient, account_id: int, lines: list[str]) -> Response:
-    """Posts CSV lines to the import endpoint, which commits."""
-    return await client.post(
-        f"/accounts/{account_id}/import", files=_csv_upload(lines), headers=AUTH
-    )
+async def _upload(
+    client: AsyncClient, session: AsyncSession, account_id: int, lines: list[str]
+) -> Response:
+    """Uploads CSV lines, runs the queued import and answers what the import gave."""
+    return await upload_and_run(client, session, account_id, csv_upload(lines))
 
 
 async def test_import_reports_a_gap_it_opens(client: AsyncClient, session: AsyncSession) -> None:
     account = await make_account(session, bank_name="abn_amro")
-    await _upload(client, account.id, [HEADER, BEA_LINE])
+    await _upload(client, session, account.id, [HEADER, BEA_LINE])
     # Nothing links 08-07 (closes 190.60) to 08-09 (opens 236.04).
-    second = await _upload(client, account.id, [HEADER, NEXT_LINE])
+    second = await _upload(client, session, account.id, [HEADER, NEXT_LINE])
 
     assert second.status_code == 200
     assert second.json()["gaps_opened"] == [
@@ -160,8 +161,8 @@ async def test_import_reports_a_gap_it_opens(client: AsyncClient, session: Async
 async def test_import_reports_a_gap_it_closes(client: AsyncClient, session: AsyncSession) -> None:
     account = await make_account(session, bank_name="abn_amro")
     # TRTP is missing between OPENING (closes 86.04) and NEXT (opens 236.04).
-    first = await _upload(client, account.id, [HEADER, OPENING_LINE, NEXT_LINE])
-    second = await _upload(client, account.id, [HEADER, TRTP_LINE])
+    first = await _upload(client, session, account.id, [HEADER, OPENING_LINE, NEXT_LINE])
+    second = await _upload(client, session, account.id, [HEADER, TRTP_LINE])
 
     assert len(first.json()["gaps_opened"]) == 1
     assert second.json()["gaps_closed"] == first.json()["gaps_opened"]
@@ -174,9 +175,9 @@ async def test_a_restated_row_is_a_conflict_and_writes_nothing(
     account = await make_account(session, bank_name="abn_amro")
 
     account_id = account.id
-    first = await _upload(client, account_id, [HEADER, TRTP_LINE, NEXT_LINE])
+    first = await _upload(client, session, account_id, [HEADER, TRTP_LINE, NEXT_LINE])
     assert first.status_code == 200
-    second = await _upload(client, account_id, [HEADER, RESTATED_TRTP_LINE])
+    second = await _upload(client, session, account_id, [HEADER, RESTATED_TRTP_LINE])
 
     assert second.status_code == 409
     assert second.json()["detail"]["conflicts"] == [
@@ -201,8 +202,8 @@ async def test_reconciliation_lists_the_accounts_gaps(
     client: AsyncClient, session: AsyncSession
 ) -> None:
     account = await make_account(session, bank_name="abn_amro")
-    await _upload(client, account.id, [HEADER, BEA_LINE])
-    second = await _upload(client, account.id, [HEADER, NEXT_LINE])
+    await _upload(client, session, account.id, [HEADER, BEA_LINE])
+    second = await _upload(client, session, account.id, [HEADER, NEXT_LINE])
 
     response = await client.get(f"/accounts/{account.id}/reconciliation", headers=AUTH)
 
@@ -217,7 +218,7 @@ async def test_reconciliation_of_a_continuous_account(
     client: AsyncClient, session: AsyncSession
 ) -> None:
     account = await make_account(session, bank_name="abn_amro")
-    await _upload(client, account.id, [HEADER, TRTP_LINE, NEXT_LINE])
+    await _upload(client, session, account.id, [HEADER, TRTP_LINE, NEXT_LINE])
 
     response = await client.get(f"/accounts/{account.id}/reconciliation", headers=AUTH)
 

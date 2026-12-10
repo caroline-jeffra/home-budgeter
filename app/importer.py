@@ -3,6 +3,7 @@
 import hashlib
 from collections.abc import Awaitable, Callable
 from http import HTTPStatus
+from typing import TextIO
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -44,6 +45,66 @@ class AccountBusy(ImportRejected):
         )
 
 
+async def stored_batch_result(
+    session: AsyncSession, account: Account, file_sha256: str
+) -> ImportResult | None:
+    """The `already_imported` result for a file stored as a live batch, None if it is not stored.
+
+    A file stored as a voided batch is a 409 rejection: upload a fresh export."""
+    existing = await session.scalar(
+        select(ImportBatch).where(
+            ImportBatch.account_id == account.id, ImportBatch.file_sha256 == file_sha256
+        )
+    )
+    if existing is None:
+        return None
+    if existing.voided_at is not None:
+        raise ImportRejected(
+            HTTPStatus.CONFLICT,
+            f"this file was imported as batch {existing.id} and voided: "
+            f"{existing.void_reason}; upload a fresh export",
+        )
+    return ImportResult(
+        account_id=account.id,
+        rows_read=existing.rows_read,
+        inserted=existing.inserted,
+        skipped=existing.skipped,
+        batch_id=existing.id,
+        already_imported=True,
+        gaps_opened=None,
+        gaps_closed=None,
+        cosmetic_matches=existing.cosmetic_matches,
+        real_disagreements=existing.real_disagreements,
+        disagreements=None,
+        categorized=0,
+    )
+
+
+def decode_upload(raw: bytes, bank: BankName) -> TextIO:
+    """The file as text lines, or a 400 rejection when it decodes in neither encoding."""
+    profile = PROFILES[bank]
+    try:
+        return open_text(raw, profile)
+    except UnicodeDecodeError as exc:
+        raise ImportRejected(
+            HTTPStatus.BAD_REQUEST,
+            f"File is neither UTF-8 nor {profile.fallback_encoding or 'a known fallback'}",
+        ) from exc
+
+
+async def check_upload(session: AsyncSession, account: Account, raw: bytes) -> ImportResult | None:
+    """What an upload can be answered from stored data alone, before any job is made.
+
+    Returns the `already_imported` result for a file stored as a live batch, raises a
+    rejection for a voided file or undecodable bytes, and returns None when the file
+    needs importing."""
+    stored = await stored_batch_result(session, account, hashlib.sha256(raw).hexdigest())
+    if stored is not None:
+        return stored
+    decode_upload(raw, BankName(account.bank_name))
+    return None
+
+
 RowsImporter = Callable[..., Awaitable[ImportSummary]]
 
 
@@ -71,41 +132,10 @@ async def import_csv(
         )
 
     file_sha256 = hashlib.sha256(raw).hexdigest()
-    existing = await session.scalar(
-        select(ImportBatch).where(
-            ImportBatch.account_id == account.id, ImportBatch.file_sha256 == file_sha256
-        )
-    )
-    if existing is not None:
-        if existing.voided_at is not None:
-            raise ImportRejected(
-                HTTPStatus.CONFLICT,
-                f"this file was imported as batch {existing.id} and voided: "
-                f"{existing.void_reason}; upload a fresh export",
-            )
-        return ImportResult(
-            account_id=account.id,
-            rows_read=existing.rows_read,
-            inserted=existing.inserted,
-            skipped=existing.skipped,
-            batch_id=existing.id,
-            already_imported=True,
-            gaps_opened=None,
-            gaps_closed=None,
-            cosmetic_matches=existing.cosmetic_matches,
-            real_disagreements=existing.real_disagreements,
-            disagreements=None,
-            categorized=0,
-        )
-
-    profile = PROFILES[bank]
-    try:
-        lines = open_text(raw, profile)
-    except UnicodeDecodeError as exc:
-        raise ImportRejected(
-            HTTPStatus.BAD_REQUEST,
-            f"File is neither UTF-8 nor {profile.fallback_encoding or 'a known fallback'}",
-        ) from exc
+    stored = await stored_batch_result(session, account, file_sha256)
+    if stored is not None:
+        return stored
+    lines = decode_upload(raw, bank)
 
     # Released at commit or rollback.
     locked = await session.scalar(select(func.pg_try_advisory_xact_lock(account.id)))

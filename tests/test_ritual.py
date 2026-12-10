@@ -1,11 +1,12 @@
-"""One walk through the monthly ritual, over HTTP only."""
+"""One walk through the monthly ritual, over HTTP; the queued imports run in-process."""
 
-import io
 from typing import Any
 
 from httpx import AsyncClient, Response
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from tests.import_helpers import bytes_upload, upload_and_run
 
 AUTH = {"Authorization": f"Bearer {settings.api_token}"}
 
@@ -25,18 +26,16 @@ def _ok(response: Response, status_code: int = 200) -> Any:
     return response.json() if status_code != 204 else None
 
 
-async def _import(client: AsyncClient, account_id: int, lines: list[str], name: str) -> Any:
-    """Uploads CSV lines under a header and returns the import result."""
+async def _import(
+    client: AsyncClient, session: AsyncSession, account_id: int, lines: list[str], name: str
+) -> Any:
+    """Uploads CSV lines under a header, runs the queued import and returns its result."""
     body = "\r\n".join([HEADER, *lines]).encode()
-    response = await client.post(
-        f"/accounts/{account_id}/import",
-        files={"file": (name, io.BytesIO(body), "text/csv")},
-        headers=AUTH,
-    )
+    response = await upload_and_run(client, session, account_id, bytes_upload(body, name))
     return _ok(response)
 
 
-async def test_the_monthly_ritual_end_to_end(client: AsyncClient) -> None:
+async def test_the_monthly_ritual_end_to_end(client: AsyncClient, session: AsyncSession) -> None:
     account = _ok(
         await client.post(
             "/accounts", json={"name": "Joint", "bank_name": "abn_amro"}, headers=AUTH
@@ -80,6 +79,7 @@ async def test_the_monthly_ritual_end_to_end(client: AsyncClient) -> None:
     _ok(await client.post("/budget-periods/2026-04/activate", headers=AUTH))
     await _import(
         client,
+        session,
         account["id"],
         [
             _line("20260401", "5000.00", "4000.00", "-1000.00", "Incasso Huur Appartement"),
@@ -177,6 +177,7 @@ async def test_the_monthly_ritual_end_to_end(client: AsyncClient) -> None:
     # Mid-month import: learned rules categorize what they know.
     imported = await _import(
         client,
+        session,
         account["id"],
         [
             _line("20260501", "6925.00", "5925.00", "-1000.00", "Incasso Huur Appartement"),

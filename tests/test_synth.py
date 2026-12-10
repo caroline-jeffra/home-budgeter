@@ -1,6 +1,5 @@
 """Tests for the synthetic export generator: seeded, deterministic, with valid balance chains."""
 
-import io
 import random
 from collections.abc import Iterable
 from dataclasses import replace
@@ -41,8 +40,9 @@ from app.synth import (
     to_bytes,
 )
 from tests.factories import make_account, make_import_batch
+from tests.import_helpers import bytes_upload, upload_and_run
 from tests.test_continuity import _upload
-from tests.test_ingest import AUTH, DUTCH_STYLE, HEADER
+from tests.test_ingest import DUTCH_STYLE, HEADER
 
 START = date(2026, 1, 1)
 
@@ -338,7 +338,7 @@ async def test_a_gapped_file_opens_one_gap_and_the_full_file_closes_it(
     end = next(i for i, row in enumerate(rows) if row.booked_on > day)
 
     gapped = gap(rows, start=start, length=end - start)
-    first = await _upload(client, account.id, list(render(gapped)))
+    first = await _upload(client, session, account.id, list(render(gapped)))
     assert first.status_code == 200
     assert first.json()["gaps_opened"] == [
         {
@@ -350,7 +350,7 @@ async def test_a_gapped_file_opens_one_gap_and_the_full_file_closes_it(
         }
     ]
 
-    second = await _upload(client, account.id, list(render(rows)))
+    second = await _upload(client, session, account.id, list(render(rows)))
     assert second.status_code == 200
     assert second.json()["inserted"] == end - start
     assert second.json()["gaps_closed"] == first.json()["gaps_opened"]
@@ -365,9 +365,9 @@ async def test_a_forked_file_is_a_conflict_and_writes_nothing(
     rows = list(generate(seed=22, count=200, start=START))
     restated = rows[120].amount_cents - 1_000
 
-    assert (await _upload(client, account_id, list(render(rows)))).status_code == 200
+    assert (await _upload(client, session, account_id, list(render(rows)))).status_code == 200
     second = await _upload(
-        client, account_id, list(render(fork(rows, index=120, amount_cents=restated)))
+        client, session, account_id, list(render(fork(rows, index=120, amount_cents=restated)))
     )
 
     assert second.status_code == 409
@@ -386,8 +386,8 @@ async def test_overlapping_files_import_each_row_once_with_no_gaps(
     rows = list(generate(seed=23, count=200, start=START))
     first, second = overlap(rows, first_end=120, second_start=80)
 
-    assert (await _upload(client, account_id, list(render(first)))).status_code == 200
-    response = await _upload(client, account_id, list(render(second)))
+    assert (await _upload(client, session, account_id, list(render(first)))).status_code == 200
+    response = await _upload(client, session, account_id, list(render(second)))
 
     assert response.status_code == 200
     assert response.json()["inserted"] == 80
@@ -458,11 +458,7 @@ async def test_a_generated_cp1252_file_imports_through_the_endpoint(
     rows = list(generate(seed=31, count=300, start=START))
     body = to_bytes(render(rows), "cp1252")
 
-    response = await client.post(
-        f"/accounts/{account_id}/import",
-        files={"file": ("export.csv", io.BytesIO(body), "text/csv")},
-        headers=AUTH,
-    )
+    response = await upload_and_run(client, session, account_id, bytes_upload(body))
 
     assert response.status_code == 200
     assert response.json()["inserted"] == 300

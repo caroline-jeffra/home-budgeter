@@ -40,8 +40,9 @@ from app.categories import read_for_use, require_active
 from app.continuity import chain_breaks
 from app.db import LOCK_CONFLICT_DETAIL, RETRYABLE_LOCK_ERRORS, get_session
 from app.idempotency import KeyReusedError, claim, record, request_hash
-from app.importer import ImportRejected, import_csv
-from app.ingest import NORMALIZER_VERSION, PROFILES, import_rows, normalize_text
+from app.importer import ImportRejected, check_upload
+from app.ingest import NORMALIZER_VERSION, PROFILES, normalize_text
+from app.jobs import enqueue_import
 from app.models import (
     Account,
     BankName,
@@ -166,17 +167,40 @@ async def _read_bounded(file: UploadFile, limit: int | None = None) -> bytes:
     return b"".join(chunks)
 
 
+IMPORT_ACCEPTED = {
+    "model": ImportJobRead,
+    "description": "The file is queued for a background import. Poll the job in `Location`.",
+    "headers": {
+        "Location": {
+            "description": "The import job to poll, as a relative path: `/import-jobs/{id}`.",
+            "schema": {"type": "string"},
+        }
+    },
+}
+
+
+def _rejected(exc: ImportRejected) -> HTTPException:
+    """The HTTP error for a rejection, with the same status and detail the import would store."""
+    detail = exc.detail if isinstance(exc.detail, str) else exc.detail.model_dump(mode="json")
+    return HTTPException(status_code=exc.status, detail=detail)
+
+
 @router.post(
     "/accounts/{account_id}/import",
     response_model=ImportResult,
     status_code=status.HTTP_200_OK,
+    responses={status.HTTP_202_ACCEPTED: IMPORT_ACCEPTED},
 )
 async def import_transactions(
     account_id: IdPath,
     session: Session,
     file: Annotated[UploadFile, File()],
-) -> ImportResult:
-    """Imports a bank CSV for one account. Re-importing the same file returns its original batch."""
+) -> ImportResult | JSONResponse:
+    """Accepts a bank CSV for one account and queues its import in the background.
+
+    A new file is answered 202 with the import job and a `Location` to poll; the same file
+    already queued or running returns that job. A file already imported is answered 200
+    with its stored batch at once, and a voided file is a 409."""
     account = await session.get(Account, account_id)
     if account is None:
         raise HTTPException(
@@ -192,16 +216,28 @@ async def import_transactions(
         )
 
     raw = await _read_bounded(file)
-    try:
-        result = await import_csv(
-            session, account.id, raw, file.filename or "", rows_importer=import_rows
-        )
-    except ImportRejected as exc:
-        await session.rollback()
-        detail = exc.detail if isinstance(exc.detail, str) else exc.detail.model_dump(mode="json")
-        raise HTTPException(status_code=exc.status, detail=detail) from exc
-    await session.commit()
-    return result
+    filename = file.filename or ""
+    # A job that finishes between the check and the insert sends the upload back to the
+    # check once: its stored batch answers, or the file is queued again.
+    for _ in range(2):
+        try:
+            stored = await check_upload(session, account, raw)
+        except ImportRejected as exc:
+            raise _rejected(exc) from exc
+        if stored is not None:
+            return stored
+        job = await enqueue_import(session, account.id, filename, raw)
+        if job is not None:
+            await session.commit()
+            return JSONResponse(
+                status_code=status.HTTP_202_ACCEPTED,
+                content=ImportJobRead.model_validate(job).model_dump(mode="json"),
+                headers={"Location": f"/import-jobs/{job.id}"},
+            )
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="This file's import changed while it was being queued; retry the upload.",
+    )
 
 
 @router.get("/import-jobs/{job_id}", response_model=ImportJobRead)
