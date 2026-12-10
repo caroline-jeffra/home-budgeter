@@ -17,6 +17,7 @@ LOCK_CONFLICT_DETAIL = "Another request is changing this data; retry in a moment
 engine = create_async_engine(
     settings.database_url,
     connect_args={"options": CONNECTION_TIMEOUTS},
+    pool_pre_ping=True,
 )
 
 SessionLocal = async_sessionmaker[AsyncSession](engine, expire_on_commit=False)

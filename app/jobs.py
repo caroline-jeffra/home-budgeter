@@ -28,9 +28,19 @@ LEASE_EXPIRED_DETAIL = "the worker stopped while running this import"
 
 IN_FLIGHT = (ImportJobStatus.QUEUED, ImportJobStatus.RUNNING)
 
-# A job is claimable when it is due (or its lease is over) and no earlier job of the same
-# account is still in flight, so one account's uploads import strictly in id order.
-CLAIMABLE_SQL = """
+# A job is blocked while an earlier job of the same account is still in flight, so one
+# account's uploads import strictly in id order.
+UNBLOCKED_SQL = """
+    NOT EXISTS (
+        SELECT 1 FROM import_jobs earlier
+        WHERE earlier.account_id = j.account_id
+          AND earlier.id < j.id
+          AND earlier.status IN ('queued', 'running')
+    )
+"""
+
+# A job is claimable when it is unblocked and due, or running with a claim past the lease.
+CLAIMABLE_SQL = f"""
     (
         (j.status = 'queued' AND j.run_after <= clock_timestamp())
         OR (
@@ -38,13 +48,26 @@ CLAIMABLE_SQL = """
             AND j.claimed_at <= clock_timestamp() - make_interval(secs => :lease)
         )
     )
-    AND NOT EXISTS (
-        SELECT 1 FROM import_jobs earlier
-        WHERE earlier.account_id = j.account_id
-          AND earlier.id < j.id
-          AND earlier.status IN ('queued', 'running')
-    )
+    AND {UNBLOCKED_SQL}
 """
+
+_NEXT_CLAIMABLE = text(
+    f"""
+    SELECT min(
+        greatest(
+            extract(epoch FROM (
+                CASE j.status
+                    WHEN 'queued' THEN j.run_after
+                    ELSE j.claimed_at + make_interval(secs => :lease)
+                END
+            ) - clock_timestamp()),
+            0
+        )
+    )
+    FROM import_jobs j
+    WHERE j.status IN ('queued', 'running') AND {UNBLOCKED_SQL}
+    """
+)
 
 _CLAIM_ONE = text(
     f"""
@@ -252,3 +275,13 @@ async def requeue_busy(session: AsyncSession, claimed: ClaimedJob) -> bool:
         .execution_options(synchronize_session=False)
     )
     return bool(outcome.rowcount)  # type: ignore[attr-defined]
+
+
+async def seconds_until_claimable(session: AsyncSession) -> float | None:
+    """Seconds until the earliest moment a job becomes claimable, 0 if one is now.
+
+    Uses the same rule as the claim: a due job held back by an earlier job of its account
+    does not count, so a retry delay is waited out rather than spun on. None when no job
+    is in flight."""
+    seconds = await session.scalar(_NEXT_CLAIMABLE, {"lease": LEASE_SECONDS})
+    return None if seconds is None else float(seconds)
