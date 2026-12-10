@@ -585,6 +585,16 @@ async def create_transaction(
             await session.rollback()
             return JSONResponse(status_code=saved.status_code, content=saved.body)
 
+    if payload.category_id is not None:
+        category = await read_for_use(session, payload.category_id)
+        if category is not None:
+            try:
+                require_active(category)
+            except HTTPException:
+                # Release the idempotency key claim so the same key can succeed after reactivation.
+                await session.rollback()
+                raise
+
     transaction = Transaction(
         **payload.model_dump(exclude={"description"}),
         description=normalize_text(payload.description),

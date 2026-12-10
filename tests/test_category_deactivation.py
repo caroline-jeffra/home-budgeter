@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.models import Category, CategoryKind, PeriodState
 from tests.factories import (
+    make_account,
     make_budget_allocation,
     make_budget_period,
     make_category,
@@ -173,3 +174,77 @@ async def test_deactivating_leaves_a_months_status_unchanged(
 
     assert after["envelopes"] == expected_envelopes
     assert after["allocated_total_cents"] == 20_000
+
+
+def _new_transaction(account_id: int, category_id: int) -> dict[str, object]:
+    return {
+        "account_id": account_id,
+        "booked_on": "2026-05-10",
+        "amount_cents": -1_000,
+        "description": "Coffee",
+        "category_id": category_id,
+    }
+
+
+async def test_creating_a_transaction_in_a_deactivated_category_is_409(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    account = await make_account(session)
+    category = await make_category(session, name="Retired")
+    await _deactivate(client, category)
+
+    response = await client.post(
+        "/transactions", json=_new_transaction(account.id, category.id), headers=AUTH
+    )
+
+    assert response.status_code == 409
+    assert "Retired" in response.json()["detail"]
+
+
+async def test_creating_a_transaction_in_an_unknown_category_is_still_400(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    account = await make_account(session)
+
+    response = await client.post(
+        "/transactions", json=_new_transaction(account.id, 999_999), headers=AUTH
+    )
+
+    assert response.status_code == 400
+
+
+async def test_a_refused_idempotent_create_can_succeed_after_reactivation(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    account = await make_account(session)
+    category = await make_category(session)
+    await _deactivate(client, category)
+    category_id = category.id
+    body = _new_transaction(account.id, category_id)
+    key = {**AUTH, "Idempotency-Key": "coffee-1"}
+
+    refused = await client.post("/transactions", json=body, headers=key)
+    await client.patch(f"/categories/{category_id}", json={"archived": False}, headers=AUTH)
+    retried = await client.post("/transactions", json=body, headers=key)
+
+    assert (refused.status_code, retried.status_code) == (409, 201)
+
+
+async def test_a_new_month_copies_an_active_recurring_allocation_but_not_a_deactivated_one(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    earlier = await make_budget_period(session, period="2026-04")
+    kept = await make_category(session, is_recurring=True)
+    retired = await make_category(session, is_recurring=True)
+    await make_budget_allocation(session, earlier, kept, allocated_cents=40_000)
+    await make_budget_allocation(session, earlier, retired, allocated_cents=9_000)
+    await _deactivate(client, retired)
+
+    created = await client.post(
+        "/budget-periods", json={"period": "2026-05", "expected_income_cents": 0}, headers=AUTH
+    )
+
+    assert created.status_code == 201
+    assert {a["category_id"]: a["allocated_cents"] for a in created.json()["allocations"]} == {
+        kept.id: 40_000
+    }

@@ -81,7 +81,7 @@ def require_non_negative(amount_cents: int) -> None:
 async def prefill_allocations(session: AsyncSession, period: BudgetPeriod) -> int:
     """Copy allocations into a new period from the latest earlier period that has any.
 
-    Only categories that are recurring and expense-kind at this moment are copied, so a
+    Only categories that are active, recurring and expense-kind at this moment are copied, so a
     category whose flag changed since is judged by today's flag. No earlier period with
     allocations means no pre-fill. Returns how many allocations were copied."""
     source_id = await session.scalar(
@@ -110,6 +110,7 @@ async def prefill_allocations(session: AsyncSession, period: BudgetPeriod) -> in
                 BudgetAllocation.budget_period_id == source_id,
                 Category.is_recurring.is_(True),
                 Category.kind == CategoryKind.EXPENSE,
+                Category.archived_at.is_(None),
             ),
         )
     )
