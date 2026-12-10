@@ -76,6 +76,7 @@ from app.schemas import (
     CategoryRead,
     CategoryRuleCreate,
     CategoryRuleRead,
+    CategoryUpdate,
     HouseholdMemberCreate,
     HouseholdMemberRead,
     ImportResult,
@@ -360,6 +361,50 @@ async def create_category(payload: CategoryCreate, session: Session) -> Category
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Category name already exists",
+        ) from exc
+    await session.refresh(category)
+    return category
+
+
+@router.patch("/categories/{category_id}", response_model=CategoryRead)
+async def update_category(
+    category_id: IdPath, payload: CategoryUpdate, session: Session
+) -> Category:
+    """Renames a category, changes `is_recurring` and deactivates or reactivates it.
+
+    The category row is locked, then every field applies in one commit or none. Deactivating
+    again keeps the first timestamp; a name another category holds, deactivated or not, is a 409."""
+    category = await session.scalar(
+        select(Category)
+        .where(Category.id == category_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if category is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"No category with id {category_id}"
+        )
+    if payload.name is not None and payload.name != category.name:
+        taken = await session.scalar(
+            select(Category.id).where(Category.name == payload.name, Category.id != category.id)
+        )
+        if taken is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="Category name already exists"
+            )
+        category.name = payload.name
+    if payload.is_recurring is not None:
+        category.is_recurring = payload.is_recurring
+    if payload.archived is False:
+        category.archived_at = None
+    elif payload.archived and category.archived_at is None:
+        category.archived_at = func.now()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Category name already exists"
         ) from exc
     await session.refresh(category)
     return category

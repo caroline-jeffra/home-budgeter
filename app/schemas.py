@@ -1,9 +1,9 @@
 """Pydantic schemas for request and response bodies."""
 
 from datetime import date, datetime
-from typing import Annotated
+from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.continuity import ChainBreak
 from app.ingest import Disagreement
@@ -57,6 +57,24 @@ class CategoryRead(BaseModel):
     is_recurring: bool
     kind: CategoryKind
     archived_at: datetime | None
+
+
+class CategoryUpdate(BaseModel):
+    """Fields a category edit accepts, at least one of them; anything else is a 422.
+
+    `archived` true deactivates the category and false reactivates it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = None
+    is_recurring: bool | None = None
+    archived: bool | None = None
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> Self:
+        if self.name is None and self.is_recurring is None and self.archived is None:
+            raise ValueError("send at least one of name, is_recurring or archived")
+        return self
 
 
 class HouseholdMemberCreate(BaseModel):
