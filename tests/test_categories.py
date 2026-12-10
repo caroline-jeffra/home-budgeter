@@ -293,3 +293,15 @@ async def test_delete_requires_auth(client: AsyncClient, session: AsyncSession) 
     category = await make_category(session)
 
     assert (await client.delete(f"/categories/{category.id}")).status_code == 401
+
+
+@pytest.mark.parametrize("name", ["", "x" * 201, "Food\x00"])
+async def test_an_empty_oversized_or_nul_name_is_422_on_create_and_patch(
+    client: AsyncClient, session: AsyncSession, name: str
+) -> None:
+    category = await make_category(session)
+
+    created = await client.post("/categories", json={"name": name}, headers=AUTH)
+    patched = await client.patch(f"/categories/{category.id}", json={"name": name}, headers=AUTH)
+
+    assert (created.status_code, patched.status_code) == (422, 422)

@@ -44,10 +44,16 @@ class AccountRead(BaseModel):
     iban: str | None
 
 
+# Compared exactly and never trimmed; a NUL cannot be stored in Postgres text.
+CategoryName = Annotated[
+    str, StringConstraints(min_length=1, max_length=200, pattern=r"^[^\x00]*$")
+]
+
+
 class CategoryCreate(BaseModel):
     """Fields accepted when creating a category."""
 
-    name: str
+    name: CategoryName
     parent_id: Id | None = None
     is_recurring: bool = False
     kind: CategoryKind = CategoryKind.EXPENSE
@@ -73,14 +79,14 @@ class CategoryUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str | None = None
+    name: CategoryName | None = None
     is_recurring: bool | None = None
     archived: bool | None = None
 
     @model_validator(mode="after")
     def _something_to_change(self) -> Self:
         if self.name is None and self.is_recurring is None and self.archived is None:
-            raise ValueError("send at least one of name, is_recurring or archived")
+            raise ValueError("send at least one of name, is_recurring or archived, not null")
         return self
 
 
@@ -179,7 +185,10 @@ class TransactionCategorize(BaseModel):
 class BulkCategorize(BaseModel):
     """One category for up to 500 transactions; a null category clears them.
 
-    With a category, `learn` (default true) saves an exact rule per distinct description."""
+    With a category, `learn` (default true) saves an exact rule per distinct description.
+    Any other field is a 422, so a misspelled `learn` is not silently ignored."""
+
+    model_config = ConfigDict(extra="forbid")
 
     transaction_ids: Annotated[list[Id], Field(min_length=1, max_length=500)]
     category_id: Id | None

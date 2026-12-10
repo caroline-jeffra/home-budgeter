@@ -307,8 +307,14 @@ def is_uncategorized() -> ColumnElement[bool]:
     """Rows with no category that are on neither side of a transfer match."""
     return and_(
         Transaction.category_id.is_(None),
-        Transaction.id.not_in(select(TransferMatch.source_id)),
-        Transaction.id.not_in(select(TransferMatch.destination_id)),
+        ~select(TransferMatch.id)
+        .where(
+            or_(
+                TransferMatch.source_id == Transaction.id,
+                TransferMatch.destination_id == Transaction.id,
+            )
+        )
+        .exists(),
     )
 
 

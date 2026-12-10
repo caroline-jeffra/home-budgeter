@@ -97,9 +97,9 @@ async def apply_rules_by_rule(
     Only rules whose category is active run; a rule of a deactivated category is dormant.
 
     Rows already categorized are never touched, nor are rows a person cleared by
-    hand, nor rows split across categories. `import_batch_id` limits the run to
-    one import. Each rule's `times_applied` is incremented in SQL and the loaded
-    rules are refreshed."""
+    hand, nor rows split across categories. The candidate rows are locked in id order.
+    `import_batch_id` limits the run to one import. Each rule's `times_applied` is
+    incremented in SQL and the loaded rules are refreshed."""
     rules = sorted(
         (
             await session.scalars(
@@ -128,6 +128,13 @@ async def apply_rules_by_rule(
     )
     if import_batch_id is not None:
         query = query.where(Transaction.import_batch_id == import_batch_id)
+    # Locked in id order: a row a person categorizes concurrently is re-checked against the
+    # conditions above once its lock is free, so a rule never overwrites that choice.
+    query = (
+        query.order_by(Transaction.id)
+        .with_for_update(of=Transaction)
+        .execution_options(populate_existing=True)
+    )
 
     by_category: defaultdict[int, list[int]] = defaultdict(list)
     for row in (await session.scalars(query)).all():

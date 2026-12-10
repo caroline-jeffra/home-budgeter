@@ -8,8 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.models import CategorizedBy, CategoryRule, Transaction
-from tests.factories import make_category, make_split, make_transaction
+from app.models import CategorizedBy, CategoryRule, MatchType, Transaction, TransactionSplit
+from tests.factories import make_category, make_rule, make_split, make_transaction
 
 AUTH = {"Authorization": f"Bearer {settings.api_token}"}
 
@@ -90,6 +90,65 @@ async def test_also_categorized_counts_only_rows_outside_the_request(
     assert cleared.category_id is None
 
 
+async def test_a_learned_rule_takes_the_lowest_id_row_as_its_source(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    category = await make_category(session)
+    first = await make_transaction(session, description="albert heijn")
+    again = await make_transaction(session, description="albert heijn")
+
+    await _bulk(client, {"transaction_ids": [again.id, first.id], "category_id": category.id})
+
+    rule = (await session.scalars(select(CategoryRule))).one()
+    assert rule.source_transaction_id == first.id
+
+
+async def test_also_categorized_leaves_out_rows_an_older_rule_took_in_the_same_run(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    category, other = await make_category(session), await make_category(session)
+    await make_rule(session, other, match_token="jumbo", match_type=MatchType.EXACT)
+    inside = await make_transaction(session, description="albert heijn")
+    await make_transaction(session, description="albert heijn")
+    older_rules = await make_transaction(session, description="jumbo")
+
+    response = await _bulk(client, {"transaction_ids": [inside.id], "category_id": category.id})
+
+    await session.refresh(older_rules)
+    assert older_rules.category_id == other.id
+    assert response.json()["also_categorized"] == 1
+
+
+async def test_an_unknown_field_is_422(client: AsyncClient, session: AsyncSession) -> None:
+    category = await make_category(session)
+    row = await make_transaction(session)
+
+    response = await _bulk(
+        client, {"transaction_ids": [row.id], "category_id": category.id, "lern": False}
+    )
+
+    assert response.status_code == 422
+
+
+async def test_errors_come_in_the_documented_order(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    retired = await make_category(session, name="Retired", archived_at=datetime(2026, 5, 1))
+    split_row = await make_transaction(session)
+    await make_split(session, split_row, amount_cents=-500)
+    await make_split(session, split_row, amount_cents=-750)
+
+    no_category = await _bulk(client, {"transaction_ids": [999_999], "category_id": 999_998})
+    no_row = await _bulk(client, {"transaction_ids": [999_999], "category_id": retired.id})
+    deactivated = await _bulk(
+        client, {"transaction_ids": [split_row.id], "category_id": retired.id}
+    )
+
+    assert (no_category.status_code, "category" in no_category.json()["detail"]) == (404, True)
+    assert (no_row.status_code, "999999" in no_row.json()["detail"]) == (404, True)
+    assert (deactivated.status_code, "Retired" in deactivated.json()["detail"]) == (409, True)
+
+
 async def test_learn_false_teaches_nothing(client: AsyncClient, session: AsyncSession) -> None:
     category = await make_category(session)
     row = await make_transaction(session, description="albert heijn")
@@ -116,13 +175,28 @@ async def test_clearing_teaches_nothing_and_marks_rows_as_decided_by_hand(
     assert (await session.scalars(select(CategoryRule))).all() == []
 
 
-async def _snapshot(session: AsyncSession) -> list[tuple[int, int | None, Any]]:
+async def _snapshot(session: AsyncSession) -> list[tuple[Any, ...]]:
+    """Every transaction, split and rule, so a failed request can be shown to change none."""
     rows = (
-        await session.scalars(
-            select(Transaction).order_by(Transaction.id).execution_options(populate_existing=True)
+        await session.execute(
+            select(Transaction.id, Transaction.category_id, Transaction.categorized_by).order_by(
+                Transaction.id
+            )
         )
     ).all()
-    return [(row.id, row.category_id, row.categorized_by) for row in rows]
+    splits = (
+        await session.execute(
+            select(TransactionSplit.id, TransactionSplit.category_id).order_by(TransactionSplit.id)
+        )
+    ).all()
+    rules = (
+        await session.execute(
+            select(CategoryRule.id, CategoryRule.category_id, CategoryRule.times_applied).order_by(
+                CategoryRule.id
+            )
+        )
+    ).all()
+    return [tuple(row) for found in (rows, splits, rules) for row in found]
 
 
 async def test_an_unknown_id_is_404_naming_it_and_changes_nothing(

@@ -25,5 +25,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Drop the deactivation timestamp."""
+    """Drop the deactivation timestamp.
+
+    Every deactivated category becomes active again and its dormant rules resume, so list
+    the deactivated categories first if that state has to be restored afterwards."""
     op.drop_column("categories", "archived_at")

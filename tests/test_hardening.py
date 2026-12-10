@@ -209,6 +209,12 @@ async def test_a_lock_timeout_is_a_409() -> None:
     assert response.status_code == 409
 
 
+async def test_a_deadlock_is_a_409() -> None:
+    response = await lock_timeout_is_a_conflict(cast(Request, None), _operational_error("40P01"))
+
+    assert response.status_code == 409
+
+
 async def test_other_database_errors_are_not_swallowed() -> None:
     error = _operational_error("57014")
 

@@ -102,13 +102,14 @@ Session = Annotated[AsyncSession, Depends(get_session)]
 PeriodPath = Annotated[str, Path(pattern=PERIOD_PATTERN)]
 IdPath = Annotated[int, Path(ge=1, le=MAX_ID)]
 
-LOCK_NOT_AVAILABLE = "55P03"
+# Lock wait cut short by `lock_timeout`, and a deadlock the database broke by picking a loser.
+RETRYABLE_LOCK_ERRORS = frozenset({"55P03", "40P01"})
 
 
 @app.exception_handler(OperationalError)
 async def lock_timeout_is_a_conflict(request: Request, exc: OperationalError) -> JSONResponse:
-    """A wait cut short by `lock_timeout` means another request holds the row: 409, not 500."""
-    if getattr(exc.orig, "sqlstate", None) != LOCK_NOT_AVAILABLE:
+    """A lock wait cut short, or lost to a deadlock, means another request holds the row: 409."""
+    if getattr(exc.orig, "sqlstate", None) not in RETRYABLE_LOCK_ERRORS:
         raise exc
     return JSONResponse(
         status_code=status.HTTP_409_CONFLICT,
@@ -418,7 +419,10 @@ async def update_category(
     "/categories/{category_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     response_model=None,
-    responses={status.HTTP_200_OK: {"model": CategoryRead}},
+    responses={
+        status.HTTP_204_NO_CONTENT: {"description": "Nothing pointed at it; deleted"},
+        status.HTTP_200_OK: {"model": CategoryRead, "description": "In use; deactivated"},
+    },
 )
 async def delete_category(category_id: IdPath, session: Session) -> Response:
     """Deletes a category nothing points at; one in use is deactivated and returned instead.
@@ -451,7 +455,14 @@ async def delete_category(category_id: IdPath, session: Session) -> Response:
     )
     if not in_use:
         await session.delete(category)
-        await session.commit()
+        try:
+            await session.commit()
+        except IntegrityError as exc:
+            await session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Category came into use while it was being deleted; retry",
+            ) from exc
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     if category.archived_at is None:
         category.archived_at = func.now()
@@ -711,8 +722,14 @@ async def categorize_transaction(
     """Sets or clears a transaction's category by hand, optionally teaching an exact rule.
 
     The row is categorized first, so no rule can claim it, then the rule is saved
-    and applied to the other uncategorized rows, all in one commit."""
-    transaction = await session.get(Transaction, transaction_id)
+    and applied to the other uncategorized rows, all in one commit. The row is locked, so
+    its category and its split cannot be pulled apart by a concurrent request."""
+    transaction = await session.scalar(
+        select(Transaction)
+        .where(Transaction.id == transaction_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if transaction is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
