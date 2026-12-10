@@ -27,6 +27,8 @@ from app.auth import require_auth
 from app.budget import (
     activate_period,
     get_period,
+    in_month,
+    is_uncategorized,
     period_status,
     prefill_allocations,
     read_period,
@@ -625,10 +627,27 @@ async def list_transactions(
     account_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
     date_from: date | None = None,
     date_to: date | None = None,
+    category_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
+    uncategorized: bool = False,
+    period: Annotated[str | None, Query(pattern=PERIOD_PATTERN)] = None,
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
 ) -> Sequence[Transaction]:
-    """Lists transactions newest-first, capped at `limit`."""
+    """Lists transactions newest-first, capped at `limit`.
+
+    `period` keeps rows transacted in that month and `uncategorized` the rows the month's
+    status counts as uncategorized; `category_id` cannot be combined with `uncategorized`."""
+    if category_id is not None and uncategorized:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="category_id and uncategorized cannot be combined",
+        )
     query = select(Transaction)
+    if category_id is not None:
+        query = query.where(Transaction.category_id == category_id)
+    if uncategorized:
+        query = query.where(is_uncategorized())
+    if period is not None:
+        query = query.where(in_month(period))
     if account_id is not None:
         query = query.where(Transaction.account_id == account_id)
     if date_from is not None:

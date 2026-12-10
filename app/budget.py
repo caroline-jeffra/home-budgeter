@@ -293,6 +293,21 @@ def _month_bounds(key: str) -> tuple[date, date]:
     return date(year, month, 1), following
 
 
+def in_month(key: str) -> ColumnElement[bool]:
+    """Rows whose `transacted_on` falls in the `YYYY-MM` month; it needs no budget period."""
+    start, following = _month_bounds(key)
+    return and_(Transaction.transacted_on >= start, Transaction.transacted_on < following)
+
+
+def is_uncategorized() -> ColumnElement[bool]:
+    """Rows with no category that are on neither side of a transfer match."""
+    return and_(
+        Transaction.category_id.is_(None),
+        Transaction.id.not_in(select(TransferMatch.source_id)),
+        Transaction.id.not_in(select(TransferMatch.destination_id)),
+    )
+
+
 def _cents(column: SQLColumnExpression[int]) -> ColumnElement[int]:
     """A sum of cents as an integer: zero for no rows, never a Decimal."""
     return func.coalesce(func.sum(column), 0).cast(BigInteger)
@@ -305,8 +320,7 @@ async def period_status(session: AsyncSession, key: str) -> BudgetStatus:
     category and rows on either side of a transfer match are left out of every figure and
     counted once in `excluded_transfer_rows`. Computed in SQL on every call, in any state."""
     period = await get_period(session, key)
-    start, following = _month_bounds(period.period)
-    in_month = and_(Transaction.transacted_on >= start, Transaction.transacted_on < following)
+    month = in_month(period.period)
     excluded = or_(
         (Category.kind == CategoryKind.TRANSFER).is_(True),
         Transaction.id.in_(select(TransferMatch.source_id)),
@@ -315,13 +329,13 @@ async def period_status(session: AsyncSession, key: str) -> BudgetStatus:
     rows = Transaction.__table__.outerjoin(Category, Category.id == Transaction.category_id)
 
     excluded_rows = await session.scalar(
-        select(func.count()).select_from(rows).where(in_month, excluded)
+        select(func.count()).select_from(rows).where(month, excluded)
     )
     sums = (
         await session.execute(
             select(Category.id, Category.name, Category.kind, _cents(Transaction.amount_cents))
             .select_from(rows)
-            .where(in_month, not_(excluded), Transaction.category_id.is_not(None))
+            .where(month, not_(excluded), Transaction.category_id.is_not(None))
             .group_by(Category.id, Category.name, Category.kind)
         )
     ).all()
@@ -333,7 +347,7 @@ async def period_status(session: AsyncSession, key: str) -> BudgetStatus:
                 _cents(case((Transaction.amount_cents < 0, -Transaction.amount_cents), else_=0)),
             )
             .select_from(rows)
-            .where(in_month, not_(excluded), Transaction.category_id.is_(None))
+            .where(month, is_uncategorized())
         )
     ).one()
     allocations = (
