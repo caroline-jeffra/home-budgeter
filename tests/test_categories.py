@@ -7,7 +7,14 @@ from httpx import AsyncClient, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from tests.factories import make_category
+from app.models import Category
+from tests.factories import (
+    make_budget_allocation,
+    make_category,
+    make_rule,
+    make_split,
+    make_transaction,
+)
 
 AUTH = {"Authorization": f"Bearer {settings.api_token}"}
 
@@ -193,3 +200,96 @@ async def test_patch_requires_auth(client: AsyncClient, session: AsyncSession) -
     response = await client.patch(f"/categories/{category.id}", json={"name": "Leaked"})
 
     assert response.status_code == 401
+
+
+async def _delete(client: AsyncClient, category_id: int) -> Response:
+    return await client.delete(f"/categories/{category_id}", headers=AUTH)
+
+
+async def test_deleting_an_unused_category_removes_it(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    category = await make_category(session)
+    category_id = category.id
+
+    response = await _delete(client, category_id)
+
+    assert response.status_code == 204
+    assert await session.get(Category, category_id) is None
+
+
+async def test_deleting_a_deactivated_unused_category_removes_it(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    category = await make_category(session, archived_at=datetime(2026, 5, 1))
+    category_id = category.id
+
+    response = await _delete(client, category_id)
+
+    assert response.status_code == 204
+    assert await session.get(Category, category_id) is None
+
+
+async def _referenced_by(session: AsyncSession, how: str) -> Category:
+    """A category that exactly one kind of row points at."""
+    category = await make_category(session)
+    if how == "transaction":
+        await make_transaction(session, category_id=category.id)
+    elif how == "split":
+        await make_split(session, category_id=category.id)
+    elif how == "rule":
+        await make_rule(session, category)
+    elif how == "allocation":
+        await make_budget_allocation(session, category=category)
+    else:
+        await make_category(session, parent_id=category.id)
+    return category
+
+
+@pytest.mark.parametrize("how", ["transaction", "split", "rule", "allocation", "child"])
+async def test_deleting_a_category_in_use_deactivates_it(
+    client: AsyncClient, session: AsyncSession, how: str
+) -> None:
+    category = await _referenced_by(session, how)
+    category_id = category.id
+
+    response = await _delete(client, category_id)
+
+    assert response.status_code == 200
+    assert response.json()["id"] == category_id
+    assert response.json()["archived_at"] is not None
+    assert await session.get(Category, category_id) is not None
+
+
+async def test_deleting_a_deactivated_category_in_use_returns_it_unchanged(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    category = await make_category(session, archived_at=datetime(2026, 5, 1, 9, 30))
+    await make_transaction(session, category_id=category.id)
+
+    response = await _delete(client, category.id)
+
+    assert response.status_code == 200
+    assert response.json()["archived_at"] == "2026-05-01T09:30:00"
+
+
+async def test_deactivating_by_delete_keeps_the_transactions_category(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    category = await make_category(session)
+    row = await make_transaction(session, category_id=category.id)
+
+    await _delete(client, category.id)
+
+    await session.refresh(row)
+    assert row.category_id == category.id
+
+
+async def test_deleting_an_unknown_category_is_404(client: AsyncClient) -> None:
+    assert (await _delete(client, 999_999)).status_code == 404
+
+
+async def test_delete_requires_auth(client: AsyncClient, session: AsyncSession) -> None:
+    category = await make_category(session)
+
+    assert (await client.delete(f"/categories/{category.id}")).status_code == 401

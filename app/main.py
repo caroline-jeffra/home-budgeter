@@ -19,7 +19,7 @@ from fastapi import (
 )
 from fastapi.requests import Request
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import CursorResult, func, select, text, update
+from sqlalchemy import CursorResult, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,6 +45,7 @@ from app.ingest import NORMALIZER_VERSION, PROFILES, import_rows, normalize_text
 from app.models import (
     Account,
     BankName,
+    BudgetAllocation,
     BudgetPeriod,
     Card,
     CategorizedBy,
@@ -409,6 +410,52 @@ async def update_category(
         ) from exc
     await session.refresh(category)
     return category
+
+
+@router.delete(
+    "/categories/{category_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_model=None,
+    responses={status.HTTP_200_OK: {"model": CategoryRead}},
+)
+async def delete_category(category_id: IdPath, session: Session) -> Response:
+    """Deletes a category nothing points at; one in use is deactivated and returned instead.
+
+    The row is locked first, so no new reference can appear between the check and the write."""
+    category = await session.scalar(
+        select(Category)
+        .where(Category.id == category_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if category is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"No category with id {category_id}"
+        )
+    in_use = await session.scalar(
+        select(
+            or_(
+                select(Transaction.id).where(Transaction.category_id == category.id).exists(),
+                select(TransactionSplit.id)
+                .where(TransactionSplit.category_id == category.id)
+                .exists(),
+                select(CategoryRule.id).where(CategoryRule.category_id == category.id).exists(),
+                select(BudgetAllocation.id)
+                .where(BudgetAllocation.category_id == category.id)
+                .exists(),
+                select(Category.id).where(Category.parent_id == category.id).exists(),
+            )
+        )
+    )
+    if not in_use:
+        await session.delete(category)
+        await session.commit()
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    if category.archived_at is None:
+        category.archived_at = func.now()
+    await session.commit()
+    await session.refresh(category)
+    return JSONResponse(content=CategoryRead.model_validate(category).model_dump(mode="json"))
 
 
 @router.get("/categories", response_model=list[CategoryRead])
