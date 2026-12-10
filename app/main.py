@@ -366,9 +366,12 @@ async def create_category(payload: CategoryCreate, session: Session) -> Category
 
 
 @router.get("/categories", response_model=list[CategoryRead])
-async def list_categories(session: Session) -> Sequence[Category]:
-    """Lists all categories, alphabetically."""
-    result = await session.scalars(select(Category).order_by(Category.name))
+async def list_categories(session: Session, include_archived: bool = False) -> Sequence[Category]:
+    """Lists active categories alphabetically; `include_archived` adds the deactivated ones."""
+    query = select(Category).order_by(Category.name)
+    if not include_archived:
+        query = query.where(Category.archived_at.is_(None))
+    result = await session.scalars(query)
     return result.all()
 
 

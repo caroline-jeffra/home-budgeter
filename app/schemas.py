@@ -1,6 +1,6 @@
 """Pydantic schemas for request and response bodies."""
 
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -56,6 +56,7 @@ class CategoryRead(BaseModel):
     parent_id: Id | None
     is_recurring: bool
     kind: CategoryKind
+    archived_at: datetime | None
 
 
 class HouseholdMemberCreate(BaseModel):
