@@ -71,6 +71,15 @@ class BankName(enum.StrEnum):
     ICS = "ics"
 
 
+class ImportJobStatus(enum.StrEnum):
+    """Where an import job is: waiting, being run by a worker, or finished either way."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
 def _booked_on(context: DefaultExecutionContext) -> date:
     """Default a transaction date to the row's booking date."""
     booked_on: date = context.get_current_parameters()["booked_on"]  # type: ignore[no-untyped-call]
@@ -213,6 +222,70 @@ class ImportBatch(Base):
     real_disagreements: Mapped[int] = mapped_column(server_default="0")
     voided_at: Mapped[datetime | None]
     void_reason: Mapped[str | None]
+
+
+class ImportJob(Base):
+    """One accepted CSV upload waiting for, or done with, a background import.
+
+    The raw bytes stay on the row only while it is queued or running, and are never
+    loaded unless asked for. `attempts` counts every time a worker started the job and
+    fences its outcome writes; `failures` counts the runs that ended in a counted
+    failure, capped at 3. Every stored time comes from the database's wall clock."""
+
+    __tablename__ = "import_jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "(raw_bytes IS NOT NULL) = (status IN ('queued', 'running'))",
+            name="raw_bytes_while_in_flight",
+        ),
+        CheckConstraint(
+            "(result IS NOT NULL) = (status = 'succeeded') "
+            "AND (import_batch_id IS NOT NULL) = (status = 'succeeded')",
+            name="result_and_batch_when_succeeded",
+        ),
+        CheckConstraint("status <> 'failed' OR error IS NOT NULL", name="failed_has_error"),
+        CheckConstraint("status <> 'succeeded' OR error IS NULL", name="succeeded_has_no_error"),
+        CheckConstraint("failures BETWEEN 0 AND 3", name="failures_in_range"),
+        CheckConstraint("status <> 'running' OR claimed_at IS NOT NULL", name="running_is_claimed"),
+        Index(
+            "uq_import_jobs_in_flight",
+            "account_id",
+            "file_sha256",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+        Index(
+            "ix_import_jobs_in_flight_id",
+            "id",
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    filename: Mapped[str]
+    size: Mapped[int]
+    file_sha256: Mapped[str]
+    raw_bytes: Mapped[bytes | None] = mapped_column(deferred=True)
+    status: Mapped[ImportJobStatus] = mapped_column(
+        Enum(
+            ImportJobStatus,
+            native_enum=False,
+            create_constraint=True,
+            name="import_job_status",
+            values_callable=lambda e: [m.value for m in e],
+        ),
+        server_default=ImportJobStatus.QUEUED.value,
+    )
+    attempts: Mapped[int] = mapped_column(server_default="0")
+    failures: Mapped[int] = mapped_column(server_default="0")
+    run_after: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
+    claimed_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
+    finished_at: Mapped[datetime | None]
+    import_batch_id: Mapped[int | None] = mapped_column(ForeignKey("import_batches.id"))
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    error: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
 
 
 class Statement(Base):

@@ -19,8 +19,8 @@ from app.ingest import (
 from app.models import Account, ImportBatch, Transaction
 from app.synth import SynthRow, cosmetic, generate, render, reword
 from tests.factories import make_account, make_import_batch
+from tests.import_helpers import AUTH
 from tests.test_continuity import _upload
-from tests.test_ingest import AUTH
 
 START = date(2026, 1, 1)
 REWORDED = "Jumbo Amsterdam"
@@ -185,7 +185,7 @@ async def test_a_first_upload_reports_no_disagreements(
 ) -> None:
     account = await make_account(session)
 
-    response = await _upload(client, account.id, list(render(_rows(41))))
+    response = await _upload(client, session, account.id, list(render(_rows(41))))
 
     assert response.status_code == 200
     assert response.json()["cosmetic_matches"] == 0
@@ -198,10 +198,10 @@ async def test_the_import_response_counts_and_lists_disagreements(
 ) -> None:
     account = await make_account(session)
     rows = _rows(42)
-    await _upload(client, account.id, list(render(rows)))
+    await _upload(client, session, account.id, list(render(rows)))
 
     response = await _upload(
-        client, account.id, list(render(reword(cosmetic(rows, 5), 10, REWORDED)))
+        client, session, account.id, list(render(reword(cosmetic(rows, 5), 10, REWORDED)))
     )
 
     assert response.status_code == 200
@@ -223,10 +223,10 @@ async def test_the_import_response_counts_and_lists_disagreements(
 async def test_counts_are_saved_on_the_batch(client: AsyncClient, session: AsyncSession) -> None:
     account = await make_account(session)
     rows = _rows(43)
-    await _upload(client, account.id, list(render(rows)))
+    await _upload(client, session, account.id, list(render(rows)))
 
     response = await _upload(
-        client, account.id, list(render(reword(cosmetic(rows, 5), 10, REWORDED)))
+        client, session, account.id, list(render(reword(cosmetic(rows, 5), 10, REWORDED)))
     )
 
     batch = await session.get(ImportBatch, response.json()["batch_id"])
@@ -242,10 +242,10 @@ async def test_a_repeat_upload_returns_the_saved_counts_without_the_list(
     account = await make_account(session)
     rows = _rows(44)
     second = list(render(reword(cosmetic(rows, 5), 10, REWORDED)))
-    await _upload(client, account.id, list(render(rows)))
-    await _upload(client, account.id, second)
+    await _upload(client, session, account.id, list(render(rows)))
+    await _upload(client, session, account.id, second)
 
-    repeat = await _upload(client, account.id, second)
+    repeat = await _upload(client, session, account.id, second)
 
     body = repeat.json()
     assert body["already_imported"] is True
@@ -259,7 +259,7 @@ async def test_transactions_expose_their_raw_description(
 ) -> None:
     account = await make_account(session)
     rows = _rows(45)
-    await _upload(client, account.id, list(render(rows)))
+    await _upload(client, session, account.id, list(render(rows)))
 
     listed = await client.get(
         "/transactions", params={"account_id": account.id, "limit": 50}, headers=AUTH

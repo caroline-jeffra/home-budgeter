@@ -1,0 +1,225 @@
+"""The CSV import itself, free of HTTP: one function, one transaction, the caller commits it."""
+
+import hashlib
+from collections.abc import Awaitable, Callable
+from http import HTTPStatus
+from typing import TextIO
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.continuity import chain_breaks, classify, overlap_window
+from app.ingest import NORMALIZER_VERSION, PROFILES, ImportSummary, import_rows, open_text
+from app.models import Account, BankName, ImportBatch
+from app.rules import apply_rules
+from app.schemas import BalanceConflict, BalanceConflictItem, ImportResult
+
+
+class ImportRejected(Exception):
+    """An import that cannot succeed as asked: an HTTP-shaped status, a detail, and a retry hint.
+
+    `detail` is text, or the balance conflict list. `transient` marks a failure another
+    attempt may get past (a collision with a concurrent write), as opposed to a verdict
+    on the file itself."""
+
+    def __init__(
+        self, status: HTTPStatus, detail: str | BalanceConflict, *, transient: bool = False
+    ) -> None:
+        """Keeps the status, the detail and whether a retry may help."""
+        super().__init__(detail if isinstance(detail, str) else detail.message)
+        self.status = status
+        self.detail = detail
+        self.transient = transient
+
+
+class AccountBusy(ImportRejected):
+    """Another transaction holds the account's import lock; it ends with its holder."""
+
+    def __init__(self) -> None:
+        """Always the same 409 and always transient."""
+        super().__init__(
+            HTTPStatus.CONFLICT,
+            "Another import for this account is in progress; retry when it finishes.",
+            transient=True,
+        )
+
+
+async def stored_batch_result(
+    session: AsyncSession, account: Account, file_sha256: str
+) -> ImportResult | None:
+    """The `already_imported` result for a file stored as a live batch, None if it is not stored.
+
+    A file stored as a voided batch is a 409 rejection: upload a fresh export."""
+    existing = await session.scalar(
+        select(ImportBatch).where(
+            ImportBatch.account_id == account.id, ImportBatch.file_sha256 == file_sha256
+        )
+    )
+    if existing is None:
+        return None
+    if existing.voided_at is not None:
+        raise ImportRejected(
+            HTTPStatus.CONFLICT,
+            f"this file was imported as batch {existing.id} and voided: "
+            f"{existing.void_reason}; upload a fresh export",
+        )
+    return ImportResult(
+        account_id=account.id,
+        rows_read=existing.rows_read,
+        inserted=existing.inserted,
+        skipped=existing.skipped,
+        batch_id=existing.id,
+        already_imported=True,
+        gaps_opened=None,
+        gaps_closed=None,
+        cosmetic_matches=existing.cosmetic_matches,
+        real_disagreements=existing.real_disagreements,
+        disagreements=None,
+        categorized=0,
+    )
+
+
+def decode_upload(raw: bytes, bank: BankName) -> TextIO:
+    """The file as text lines, or a 400 rejection when it decodes in neither encoding."""
+    profile = PROFILES[bank]
+    try:
+        return open_text(raw, profile)
+    except UnicodeDecodeError as exc:
+        raise ImportRejected(
+            HTTPStatus.BAD_REQUEST,
+            f"File is neither UTF-8 nor {profile.fallback_encoding or 'a known fallback'}",
+        ) from exc
+
+
+async def check_upload(session: AsyncSession, account: Account, raw: bytes) -> ImportResult | None:
+    """What an upload can be answered from stored data alone, before any job is made.
+
+    Returns the `already_imported` result for a file stored as a live batch, raises a
+    rejection for a voided file or undecodable bytes, and returns None when the file
+    needs importing."""
+    stored = await stored_batch_result(session, account, hashlib.sha256(raw).hexdigest())
+    if stored is not None:
+        return stored
+    decode_upload(raw, BankName(account.bank_name))
+    return None
+
+
+RowsImporter = Callable[..., Awaitable[ImportSummary]]
+
+
+async def import_csv(
+    session: AsyncSession,
+    account_id: int,
+    raw: bytes,
+    filename: str,
+    *,
+    rows_importer: RowsImporter = import_rows,
+) -> ImportResult:
+    """Imports one bank CSV into an account and returns the outcome, or raises `ImportRejected`.
+
+    Never commits or rolls back: the caller commits on a result, and rolls back on a
+    rejection or any other exception. Re-importing a stored file returns its original batch."""
+    account = await session.get(Account, account_id)
+    if account is None:
+        raise ImportRejected(HTTPStatus.NOT_FOUND, f"No account with id {account_id}")
+
+    bank = BankName(account.bank_name)
+    if bank not in PROFILES:
+        raise ImportRejected(
+            HTTPStatus.UNPROCESSABLE_ENTITY,
+            f"{bank.value} accounts have no CSV import; they import from statements",
+        )
+
+    file_sha256 = hashlib.sha256(raw).hexdigest()
+    stored = await stored_batch_result(session, account, file_sha256)
+    if stored is not None:
+        return stored
+    lines = decode_upload(raw, bank)
+
+    # Released at commit or rollback.
+    locked = await session.scalar(select(func.pg_try_advisory_xact_lock(account.id)))
+    if not locked:
+        raise AccountBusy
+
+    batch = ImportBatch(
+        account_id=account.id,
+        filename=filename,
+        size=len(raw),
+        file_sha256=file_sha256,
+        raw_bytes=raw,
+        bank_profile=account.bank_name,
+        normalizer_version=NORMALIZER_VERSION,
+        rows_read=0,
+        inserted=0,
+        skipped=0,
+        cosmetic_matches=0,
+        real_disagreements=0,
+    )
+    session.add(batch)
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        raise ImportRejected(
+            HTTPStatus.CONFLICT, "This file is already being imported.", transient=True
+        ) from exc
+
+    before = await chain_breaks(session, account.id)
+    try:
+        summary = await rows_importer(session, account, lines, import_batch_id=batch.id)
+    except NotImplementedError as exc:
+        raise ImportRejected(HTTPStatus.NOT_IMPLEMENTED, str(exc)) from exc
+    except ValueError as exc:
+        raise ImportRejected(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc)) from exc
+    except IntegrityError as exc:
+        raise ImportRejected(
+            HTTPStatus.CONFLICT,
+            "A row in this file collided with a transaction written during the "
+            "import. Nothing was imported; retry the upload.",
+            transient=True,
+        ) from exc
+    if summary.rows_read == 0:
+        raise ImportRejected(HTTPStatus.BAD_REQUEST, "File has no transactions")
+
+    report = classify(
+        before,
+        await chain_breaks(session, account.id),
+        await overlap_window(session, account.id, batch.id),
+    )
+    if report.conflicts:
+        raise ImportRejected(
+            HTTPStatus.CONFLICT,
+            BalanceConflict(
+                message="The file disagrees with stored rows where they overlap. "
+                "Nothing was imported; void the stored batch to replace it.",
+                conflicts=[
+                    BalanceConflictItem(
+                        booked_on=b.booked_on,
+                        expected_before_cents=b.expected_before_cents,
+                        actual_before_cents=b.actual_before_cents,
+                    )
+                    for b in report.conflicts
+                ],
+            ),
+        )
+
+    batch.rows_read = summary.rows_read
+    batch.inserted = summary.inserted
+    batch.skipped = summary.rows_read - summary.inserted
+    batch.cosmetic_matches = summary.cosmetic
+    batch.real_disagreements = len(summary.disagreements)
+    categorized = await apply_rules(session, import_batch_id=batch.id)
+    return ImportResult(
+        account_id=account.id,
+        rows_read=batch.rows_read,
+        inserted=batch.inserted,
+        skipped=batch.skipped,
+        batch_id=batch.id,
+        already_imported=False,
+        gaps_opened=report.gaps_opened,
+        gaps_closed=report.gaps_closed,
+        cosmetic_matches=batch.cosmetic_matches,
+        real_disagreements=batch.real_disagreements,
+        disagreements=list(summary.disagreements),
+        categorized=categorized,
+    )

@@ -303,7 +303,18 @@ def test_help_lists_the_targets(work: Path) -> None:
     result = run_make(work)
 
     assert result.returncode == 0, output(result)
-    for target in ("help", "dev", "sync", "env-check", "db", "migrate", "check", "test", "run"):
+    for target in (
+        "help",
+        "dev",
+        "sync",
+        "env-check",
+        "db",
+        "migrate",
+        "check",
+        "test",
+        "run",
+        "worker",
+    ):
         assert re.search(rf"^\s+{target}\s+\S", result.stdout, re.MULTILINE)
 
 
@@ -320,3 +331,10 @@ def test_dev_runs_its_steps_in_order(work: Path) -> None:
         "migrate",
         "check",
     ]
+
+
+def test_worker_runs_the_worker_module(work: Path) -> None:
+    result = run_make(work, "-n", "worker")
+
+    assert result.returncode == 0, output(result)
+    assert re.search(r"^uv run python -m app\.worker$", result.stdout, re.MULTILINE)

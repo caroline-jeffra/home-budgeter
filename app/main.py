@@ -1,6 +1,5 @@
 """FastAPI application and route definitions."""
 
-import hashlib
 from collections.abc import Sequence
 from datetime import date
 from typing import Annotated
@@ -38,10 +37,12 @@ from app.budget import (
     set_allocation,
 )
 from app.categories import read_for_use, require_active
-from app.continuity import chain_breaks, classify, overlap_window
-from app.db import get_session
+from app.continuity import chain_breaks
+from app.db import LOCK_CONFLICT_DETAIL, RETRYABLE_LOCK_ERRORS, get_session
 from app.idempotency import KeyReusedError, claim, record, request_hash
-from app.ingest import NORMALIZER_VERSION, PROFILES, import_rows, normalize_text, open_text
+from app.importer import ImportRejected, check_upload
+from app.ingest import NORMALIZER_VERSION, PROFILES, normalize_text
+from app.jobs import enqueue_import
 from app.models import (
     Account,
     BankName,
@@ -52,7 +53,8 @@ from app.models import (
     Category,
     CategoryRule,
     HouseholdMember,
-    ImportBatch,
+    ImportJob,
+    ImportJobStatus,
     PeriodState,
     Transaction,
     TransactionSplit,
@@ -83,6 +85,7 @@ from app.schemas import (
     CategoryUpdate,
     HouseholdMemberCreate,
     HouseholdMemberRead,
+    ImportJobRead,
     ImportResult,
     ReconciliationRead,
     RulesApplied,
@@ -102,9 +105,6 @@ Session = Annotated[AsyncSession, Depends(get_session)]
 PeriodPath = Annotated[str, Path(pattern=PERIOD_PATTERN)]
 IdPath = Annotated[int, Path(ge=1, le=MAX_ID)]
 
-# Lock wait cut short by `lock_timeout`, and a deadlock the database broke by picking a loser.
-RETRYABLE_LOCK_ERRORS = frozenset({"55P03", "40P01"})
-
 
 @app.exception_handler(OperationalError)
 async def lock_timeout_is_a_conflict(request: Request, exc: OperationalError) -> JSONResponse:
@@ -113,7 +113,7 @@ async def lock_timeout_is_a_conflict(request: Request, exc: OperationalError) ->
         raise exc
     return JSONResponse(
         status_code=status.HTTP_409_CONFLICT,
-        content={"detail": "Another request is changing this data; retry in a moment."},
+        content={"detail": LOCK_CONFLICT_DETAIL},
     )
 
 
@@ -167,17 +167,40 @@ async def _read_bounded(file: UploadFile, limit: int | None = None) -> bytes:
     return b"".join(chunks)
 
 
+IMPORT_ACCEPTED = {
+    "model": ImportJobRead,
+    "description": "The file is queued for a background import. Poll the job in `Location`.",
+    "headers": {
+        "Location": {
+            "description": "The import job to poll, as a relative path: `/import-jobs/{id}`.",
+            "schema": {"type": "string"},
+        }
+    },
+}
+
+
+def _rejected(exc: ImportRejected) -> HTTPException:
+    """The HTTP error for a rejection, with the same status and detail the import would store."""
+    detail = exc.detail if isinstance(exc.detail, str) else exc.detail.model_dump(mode="json")
+    return HTTPException(status_code=exc.status, detail=detail)
+
+
 @router.post(
     "/accounts/{account_id}/import",
     response_model=ImportResult,
     status_code=status.HTTP_200_OK,
+    responses={status.HTTP_202_ACCEPTED: IMPORT_ACCEPTED},
 )
 async def import_transactions(
     account_id: IdPath,
     session: Session,
     file: Annotated[UploadFile, File()],
-) -> ImportResult:
-    """Imports a bank CSV for one account. Re-importing the same file returns its original batch."""
+) -> ImportResult | JSONResponse:
+    """Accepts a bank CSV for one account and queues its import in the background.
+
+    A new file is answered 202 with the import job and a `Location` to poll; the same file
+    already queued or running returns that job. A file already imported is answered 200
+    with its stored batch at once, and a voided file is a 409."""
     account = await session.get(Account, account_id)
     if account is None:
         raise HTTPException(
@@ -193,153 +216,57 @@ async def import_transactions(
         )
 
     raw = await _read_bounded(file)
-
-    file_sha256 = hashlib.sha256(raw).hexdigest()
-    existing = await session.scalar(
-        select(ImportBatch).where(
-            ImportBatch.account_id == account.id, ImportBatch.file_sha256 == file_sha256
-        )
-    )
-    if existing is not None:
-        if existing.voided_at is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    f"this file was imported as batch {existing.id} and voided: "
-                    f"{existing.void_reason}; upload a fresh export"
-                ),
+    filename = file.filename or ""
+    # A job that finishes between the check and the insert sends the upload back to the
+    # check once: its stored batch answers, or the file is queued again.
+    for _ in range(2):
+        try:
+            stored = await check_upload(session, account, raw)
+        except ImportRejected as exc:
+            raise _rejected(exc) from exc
+        if stored is not None:
+            return stored
+        job = await enqueue_import(session, account.id, filename, raw)
+        if job is not None:
+            await session.commit()
+            return JSONResponse(
+                status_code=status.HTTP_202_ACCEPTED,
+                content=ImportJobRead.model_validate(job).model_dump(mode="json"),
+                headers={"Location": f"/import-jobs/{job.id}"},
             )
-        return ImportResult(
-            account_id=account.id,
-            rows_read=existing.rows_read,
-            inserted=existing.inserted,
-            skipped=existing.skipped,
-            batch_id=existing.id,
-            already_imported=True,
-            gaps_opened=None,
-            gaps_closed=None,
-            cosmetic_matches=existing.cosmetic_matches,
-            real_disagreements=existing.real_disagreements,
-            disagreements=None,
-            categorized=0,
-        )
-
-    profile = PROFILES[bank]
-    try:
-        lines = open_text(raw, profile)
-    except UnicodeDecodeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"File is neither UTF-8 nor {profile.fallback_encoding or 'a known fallback'}",
-        ) from exc
-
-    # Released at commit or rollback.
-    locked = await session.scalar(select(func.pg_try_advisory_xact_lock(account.id)))
-    if not locked:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Another import for this account is in progress; retry when it finishes.",
-        )
-
-    batch = ImportBatch(
-        account_id=account.id,
-        filename=file.filename or "",
-        size=len(raw),
-        file_sha256=file_sha256,
-        raw_bytes=raw,
-        bank_profile=account.bank_name,
-        normalizer_version=NORMALIZER_VERSION,
-        rows_read=0,
-        inserted=0,
-        skipped=0,
-        cosmetic_matches=0,
-        real_disagreements=0,
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="This file's import changed while it was being queued; retry the upload.",
     )
-    session.add(batch)
-    try:
-        await session.flush()
-    except IntegrityError as exc:
-        await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This file is already being imported.",
-        ) from exc
 
-    before = await chain_breaks(session, account.id)
-    try:
-        summary = await import_rows(session, account, lines, import_batch_id=batch.id)
-    except NotImplementedError as exc:
-        await session.rollback()
+
+@router.get("/import-jobs/{job_id}", response_model=ImportJobRead)
+async def read_import_job(job_id: IdPath, session: Session) -> ImportJob:
+    """Reads one import job: its status, and its result or error once it has finished."""
+    job = await session.get(ImportJob, job_id)
+    if job is None:
         raise HTTPException(
-            status_code=status.HTTP_501_NOT_IMPLEMENTED,
-            detail=str(exc),
-        ) from exc
-    except ValueError as exc:
-        await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(exc),
-        ) from exc
-    except IntegrityError as exc:
-        await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                "A row in this file collided with a transaction written during the "
-                "import. Nothing was imported; retry the upload."
-            ),
-        ) from exc
-    if summary.rows_read == 0:
-        await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="File has no transactions",
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No import job with id {job_id}",
         )
+    return job
 
-    report = classify(
-        before,
-        await chain_breaks(session, account.id),
-        await overlap_window(session, account.id, batch.id),
-    )
-    if report.conflicts:
-        await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "message": "The file disagrees with stored rows where they overlap. "
-                "Nothing was imported; void the stored batch to replace it.",
-                "conflicts": [
-                    {
-                        "booked_on": b.booked_on.isoformat(),
-                        "expected_before_cents": b.expected_before_cents,
-                        "actual_before_cents": b.actual_before_cents,
-                    }
-                    for b in report.conflicts
-                ],
-            },
-        )
 
-    batch.rows_read = summary.rows_read
-    batch.inserted = summary.inserted
-    batch.skipped = summary.rows_read - summary.inserted
-    batch.cosmetic_matches = summary.cosmetic
-    batch.real_disagreements = len(summary.disagreements)
-    categorized = await apply_rules(session, import_batch_id=batch.id)
-    await session.commit()
-    return ImportResult(
-        account_id=account.id,
-        rows_read=batch.rows_read,
-        inserted=batch.inserted,
-        skipped=batch.skipped,
-        batch_id=batch.id,
-        already_imported=False,
-        gaps_opened=report.gaps_opened,
-        gaps_closed=report.gaps_closed,
-        cosmetic_matches=batch.cosmetic_matches,
-        real_disagreements=batch.real_disagreements,
-        disagreements=list(summary.disagreements),
-        categorized=categorized,
-    )
+@router.get("/import-jobs", response_model=list[ImportJobRead])
+async def list_import_jobs(
+    session: Session,
+    job_status: Annotated[ImportJobStatus | None, Query(alias="status")] = None,
+    account_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+) -> Sequence[ImportJob]:
+    """Lists import jobs newest-first, capped at `limit`, never loading file bytes."""
+    query = select(ImportJob)
+    if job_status is not None:
+        query = query.where(ImportJob.status == job_status)
+    if account_id is not None:
+        query = query.where(ImportJob.account_id == account_id)
+    result = await session.scalars(query.order_by(ImportJob.id.desc()).limit(limit))
+    return result.all()
 
 
 @router.get("/accounts/{account_id}/reconciliation", response_model=ReconciliationRead)

@@ -1,7 +1,6 @@
 """Tests for the CSV ingestion pipeline: parse, normalize, dedup, persist."""
 
 import hashlib
-import io
 from dataclasses import replace
 from datetime import date
 from functools import partial
@@ -14,8 +13,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import main
-from app.config import settings
 from app.db import engine
+from app.importer import import_csv
 from app.ingest import (
     ABN_AMRO,
     NOISE_WORDS,
@@ -31,11 +30,12 @@ from app.ingest import (
     parse,
     parse_cents,
 )
-from app.models import ImportBatch, Transaction
+from app.models import ImportBatch, ImportJob, ImportJobStatus, Transaction
+from app.runner import RunOutcome, run_next
 from app.void import void_batch
 from tests.factories import make_account, make_import_batch
-
-AUTH = {"Authorization": f"Bearer {settings.api_token}"}
+from tests.import_helpers import AUTH, bytes_upload, upload_and_run
+from tests.import_helpers import csv_upload as _csv_upload
 
 HEADER = (
     "accountNumber,mutationcode,transactiondate,valuedate,startsaldo,endsaldo,amount,description"
@@ -63,14 +63,6 @@ REVISIT_ROWS = [
     "12345678,EUR,20260809,20260809,50.00,100.00,50.00,Storno Gym",
     "12345678,EUR,20260809,20260809,100.00,50.00,-50.00,Incasso Gym",
 ]
-
-
-def _csv_upload(
-    lines: list[str], name: str = "export.csv"
-) -> dict[str, tuple[str, io.BytesIO, str]]:
-    """Builds a multipart file payload from CSV lines."""
-    body = "\r\n".join(lines).encode("utf-8")
-    return {"file": (name, io.BytesIO(body), "text/csv")}
 
 
 def test_parse_reads_a_quoted_row() -> None:
@@ -387,16 +379,13 @@ async def test_reimport_matches_across_batches(session: AsyncSession) -> None:
 async def test_import_endpoint_inserts_rows(client: AsyncClient, session: AsyncSession) -> None:
     """A posted export lands as transactions, and the response counts them."""
     account = await make_account(session, bank_name="abn_amro")
+    account_id = account.id
 
-    response = await client.post(
-        f"/accounts/{account.id}/import",
-        files=_csv_upload(TWO_ROWS),
-        headers=AUTH,
-    )
+    response = await upload_and_run(client, session, account_id, _csv_upload(TWO_ROWS))
 
     assert response.status_code == 200
     assert response.json() == {
-        "account_id": account.id,
+        "account_id": account_id,
         "rows_read": 2,
         "inserted": 2,
         "skipped": 0,
@@ -419,7 +408,7 @@ async def test_import_endpoint_inserts_rows(client: AsyncClient, session: AsyncS
     }
 
     count = await session.scalar(
-        select(func.count()).select_from(Transaction).where(Transaction.account_id == account.id)
+        select(func.count()).select_from(Transaction).where(Transaction.account_id == account_id)
     )
     assert count == 2
 
@@ -427,21 +416,14 @@ async def test_import_endpoint_inserts_rows(client: AsyncClient, session: AsyncS
 async def test_import_endpoint_is_idempotent(client: AsyncClient, session: AsyncSession) -> None:
     """Re-importing the same file returns the original batch and writes nothing."""
     account = await make_account(session, bank_name="abn_amro")
+    account_id = account.id
 
-    first = await client.post(
-        f"/accounts/{account.id}/import",
-        files=_csv_upload(TWO_ROWS),
-        headers=AUTH,
-    )
-    second = await client.post(
-        f"/accounts/{account.id}/import",
-        files=_csv_upload(TWO_ROWS),
-        headers=AUTH,
-    )
+    first = await upload_and_run(client, session, account_id, _csv_upload(TWO_ROWS))
+    second = await upload_and_run(client, session, account_id, _csv_upload(TWO_ROWS))
 
     assert first.json()["already_imported"] is False
     assert second.json() == {
-        "account_id": account.id,
+        "account_id": account_id,
         "rows_read": 2,
         "inserted": 2,
         "skipped": 0,
@@ -456,7 +438,7 @@ async def test_import_endpoint_is_idempotent(client: AsyncClient, session: Async
     }
 
     count = await session.scalar(
-        select(func.count()).select_from(Transaction).where(Transaction.account_id == account.id)
+        select(func.count()).select_from(Transaction).where(Transaction.account_id == account_id)
     )
     assert count == 2
 
@@ -464,22 +446,25 @@ async def test_import_endpoint_is_idempotent(client: AsyncClient, session: Async
     assert batches == 1
 
 
-async def test_import_while_account_is_locked_is_409(
+async def test_import_while_account_is_locked_requeues_the_job_without_a_failure(
     client: AsyncClient, session: AsyncSession
 ) -> None:
-    """A second import for the same account is refused, not queued."""
+    """The upload is accepted; the job waits 10 s out, and no failure is counted for it."""
     account = await make_account(session, bank_name="abn_amro")
+    account_id = account.id
 
     async with engine.connect() as other:
-        await other.execute(select(func.pg_advisory_xact_lock(account.id)))
+        await other.execute(select(func.pg_advisory_xact_lock(account_id)))
         response = await client.post(
-            f"/accounts/{account.id}/import",
-            files=_csv_upload(TWO_ROWS),
-            headers=AUTH,
+            f"/accounts/{account_id}/import", files=_csv_upload(TWO_ROWS), headers=AUTH
         )
+        assert response.status_code == 202
+        job_id = response.json()["id"]
+        outcome = await run_next(session, job_id)
 
-    assert response.status_code == 409
-    assert "in progress" in response.json()["detail"]
+    assert outcome is RunOutcome.BUSY
+    job = await session.get_one(ImportJob, job_id, populate_existing=True)
+    assert (job.status, job.failures, job.attempts) == (ImportJobStatus.QUEUED, 0, 1)
     batches = await session.scalar(select(func.count()).select_from(ImportBatch))
     assert batches == 0
 
@@ -489,18 +474,11 @@ async def test_uploading_a_voided_file_is_a_conflict(
 ) -> None:
     """Re-uploading a voided file is refused, naming the reason, instead of a silent no-op."""
     account = await make_account(session, bank_name="abn_amro")
-    first = await client.post(
-        f"/accounts/{account.id}/import",
-        files=_csv_upload(TWO_ROWS),
-        headers=AUTH,
-    )
+    account_id = account.id
+    first = await upload_and_run(client, session, account_id, _csv_upload(TWO_ROWS))
     await void_batch(session, first.json()["batch_id"], "bank restated 08-08")
 
-    response = await client.post(
-        f"/accounts/{account.id}/import",
-        files=_csv_upload(TWO_ROWS),
-        headers=AUTH,
-    )
+    response = await upload_and_run(client, session, account_id, _csv_upload(TWO_ROWS))
 
     assert response.status_code == 409
     assert "bank restated 08-08" in response.json()["detail"]
@@ -511,18 +489,15 @@ async def test_import_records_a_batch(client: AsyncClient, session: AsyncSession
     and every inserted row points at the batch"""
 
     account = await make_account(session, bank_name="abn_amro")
+    account_id = account.id
     body = "\r\n".join(TWO_ROWS).encode("utf-8")
 
-    response = await client.post(
-        f"/accounts/{account.id}/import",
-        files=_csv_upload(TWO_ROWS),
-        headers=AUTH,
-    )
+    response = await upload_and_run(client, session, account_id, _csv_upload(TWO_ROWS))
     batch_id = response.json()["batch_id"]
 
     batch = await session.get(ImportBatch, batch_id)
     assert batch is not None
-    assert batch.account_id == account.id
+    assert batch.account_id == account_id
     assert batch.filename == "export.csv"
     assert batch.size == len(body)
     assert batch.file_sha256 == hashlib.sha256(body).hexdigest()
@@ -534,7 +509,7 @@ async def test_import_records_a_batch(client: AsyncClient, session: AsyncSession
     assert raw_bytes == body
 
     batch_ids = await session.scalars(
-        select(Transaction.import_batch_id).where(Transaction.account_id == account.id)
+        select(Transaction.import_batch_id).where(Transaction.account_id == account_id)
     )
     assert set(batch_ids) == {batch_id}
 
@@ -555,44 +530,40 @@ async def test_import_malformed_row_persists_nothing(
 ) -> None:
     """A bad row rejects the whole file. No partial import survives."""
     account = await make_account(session, bank_name="abn_amro")
+    account_id = account.id
     lines = [HEADER, BEA_LINE, "not,enough,fields"]
 
-    response = await client.post(
-        f"/accounts/{account.id}/import",
-        files=_csv_upload(lines),
-        headers=AUTH,
-    )
+    response = await upload_and_run(client, session, account_id, _csv_upload(lines))
 
     assert response.status_code == 422
     assert "line 3" in response.json()["detail"]
 
     count = await session.scalar(
-        select(func.count()).select_from(Transaction).where(Transaction.account_id == account.id)
+        select(func.count()).select_from(Transaction).where(Transaction.account_id == account_id)
     )
     assert count == 0
 
 
 async def test_malformed_row_after_a_flush_persists_nothing(
-    client: AsyncClient, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient, session: AsyncSession
 ) -> None:
     """Batches already flushed roll back with the bad one."""
     account = await make_account(session, bank_name="abn_amro")
-    monkeypatch.setattr(main, "import_rows", partial(import_rows, batch_size=1))
+    account_id = account.id
+    importer = partial(import_csv, rows_importer=partial(import_rows, batch_size=1))
     lines = [HEADER, BEA_LINE, TRTP_LINE, "not,enough,fields"]
 
-    response = await client.post(
-        f"/accounts/{account.id}/import",
-        files=_csv_upload(lines),
-        headers=AUTH,
+    response = await upload_and_run(
+        client, session, account_id, _csv_upload(lines), importer=importer
     )
 
     assert response.status_code == 422
     count = await session.scalar(
-        select(func.count()).select_from(Transaction).where(Transaction.account_id == account.id)
+        select(func.count()).select_from(Transaction).where(Transaction.account_id == account_id)
     )
     assert count == 0
     batches = await session.scalar(
-        select(func.count()).select_from(ImportBatch).where(ImportBatch.account_id == account.id)
+        select(func.count()).select_from(ImportBatch).where(ImportBatch.account_id == account_id)
     )
     assert batches == 0
 
@@ -603,19 +574,13 @@ async def test_same_balance_and_amount_on_another_date_is_imported(
     """A balance revisited on a later date is a new transaction, not a duplicate."""
     account = await make_account(session)
     account_id = account.id
-    first = await client.post(
-        f"/accounts/{account_id}/import",
-        files=_csv_upload([HEADER, BEA_LINE]),
-        headers=AUTH,
-    )
+    first = await upload_and_run(client, session, account_id, _csv_upload([HEADER, BEA_LINE]))
     assert first.status_code == 200
 
     # Same balance and amount as BEA_LINE, one month later.
     september = "12345678,EUR,20260907,20260907,197.15,190.60,-6.55,BEA something else"
-    response = await client.post(
-        f"/accounts/{account_id}/import",
-        files=_csv_upload([HEADER, september], name="september.csv"),
-        headers=AUTH,
+    response = await upload_and_run(
+        client, session, account_id, _csv_upload([HEADER, september], name="september.csv")
     )
 
     assert response.status_code == 200
@@ -631,13 +596,10 @@ async def test_import_oversized_upload_is_413(
 ) -> None:
     """A body past the cap is refused before it is parsed."""
     account = await make_account(session, bank_name="abn_amro")
+    account_id = account.id
     monkeypatch.setattr(main, "MAX_UPLOAD_BYTES", 50)
 
-    response = await client.post(
-        f"/accounts/{account.id}/import",
-        files=_csv_upload(TWO_ROWS),
-        headers=AUTH,
-    )
+    response = await upload_and_run(client, session, account_id, _csv_upload(TWO_ROWS))
 
     assert response.status_code == 413
 
@@ -645,18 +607,15 @@ async def test_import_oversized_upload_is_413(
 async def test_import_cp1252_file_is_imported(client: AsyncClient, session: AsyncSession) -> None:
     """A cp1252 export decodes through the profile's fallback and keeps its accents."""
     account = await make_account(session, bank_name="abn_amro")
+    account_id = account.id
     body = "\r\n".join([HEADER, BEA_LINE.replace("Google", "Café")]).encode("cp1252")
 
-    response = await client.post(
-        f"/accounts/{account.id}/import",
-        files={"file": ("export.csv", io.BytesIO(body), "text/csv")},
-        headers=AUTH,
-    )
+    response = await upload_and_run(client, session, account_id, bytes_upload(body))
 
     assert response.status_code == 200
     assert response.json()["inserted"] == 1
     raw_description = await session.scalar(
-        select(Transaction.raw_description).where(Transaction.account_id == account.id)
+        select(Transaction.raw_description).where(Transaction.account_id == account_id)
     )
     assert raw_description is not None
     assert "Café Pay" in raw_description
@@ -665,18 +624,15 @@ async def test_import_cp1252_file_is_imported(client: AsyncClient, session: Asyn
 async def test_import_undecodable_file_is_400(client: AsyncClient, session: AsyncSession) -> None:
     """A file neither UTF-8 nor the fallback decodes is refused before any batch row is written."""
     account = await make_account(session, bank_name="abn_amro")
+    account_id = account.id
     body = "\r\n".join([HEADER, BEA_LINE]).encode() + b"\x81"
 
-    response = await client.post(
-        f"/accounts/{account.id}/import",
-        files={"file": ("export.csv", io.BytesIO(body), "text/csv")},
-        headers=AUTH,
-    )
+    response = await upload_and_run(client, session, account_id, bytes_upload(body))
 
     assert response.status_code == 400
     assert response.json()["detail"] == "File is neither UTF-8 nor cp1252"
     count = await session.scalar(
-        select(func.count()).select_from(ImportBatch).where(ImportBatch.account_id == account.id)
+        select(func.count()).select_from(ImportBatch).where(ImportBatch.account_id == account_id)
     )
     assert count == 0
 
@@ -691,35 +647,32 @@ async def test_import_without_data_rows_is_400(
 ) -> None:
     """A file with no transactions is refused, and no batch row is kept for it."""
     account = await make_account(session, bank_name="abn_amro")
+    account_id = account.id
 
-    response = await client.post(
-        f"/accounts/{account.id}/import",
-        files={"file": ("export.csv", io.BytesIO(body), "text/csv")},
-        headers=AUTH,
-    )
+    response = await upload_and_run(client, session, account_id, bytes_upload(body))
 
     assert response.status_code == 400
     assert response.json()["detail"] == "File has no transactions"
     count = await session.scalar(
-        select(func.count()).select_from(ImportBatch).where(ImportBatch.account_id == account.id)
+        select(func.count()).select_from(ImportBatch).where(ImportBatch.account_id == account_id)
     )
     assert count == 0
 
 
-async def test_import_integrity_error_is_409(
-    client: AsyncClient, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_import_integrity_error_is_409(client: AsyncClient, session: AsyncSession) -> None:
     """A unique-key race during import rolls back and asks for a retry."""
     account = await make_account(session, bank_name="abn_amro")
+    account_id = account.id
 
-    async def collide(*args: object, **kwargs: object) -> None:
+    async def collide(*args: object, **kwargs: object) -> ImportSummary:
         raise IntegrityError("INSERT", {}, Exception("duplicate key"))
 
-    monkeypatch.setattr(main, "import_rows", collide)
-    response = await client.post(
-        f"/accounts/{account.id}/import",
-        files=_csv_upload(TWO_ROWS),
-        headers=AUTH,
+    response = await upload_and_run(
+        client,
+        session,
+        account_id,
+        _csv_upload(TWO_ROWS),
+        importer=partial(import_csv, rows_importer=collide),
     )
 
     assert response.status_code == 409

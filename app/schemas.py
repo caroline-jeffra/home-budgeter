@@ -14,7 +14,14 @@ from pydantic import (
 
 from app.continuity import ChainBreak
 from app.ingest import Disagreement
-from app.models import BankName, CategorizedBy, CategoryKind, MatchType, PeriodState
+from app.models import (
+    BankName,
+    CategorizedBy,
+    CategoryKind,
+    ImportJobStatus,
+    MatchType,
+    PeriodState,
+)
 
 MAX_ID = 2**31 - 1
 MAX_CENTS = 2**63 - 1
@@ -354,6 +361,51 @@ class ImportResult(BaseModel):
     real_disagreements: int
     disagreements: list[Disagreement] | None
     categorized: int
+
+
+class BalanceConflictItem(BaseModel):
+    """One day where the file's opening balance disagrees with the stored chain."""
+
+    booked_on: date
+    expected_before_cents: int
+    actual_before_cents: int
+
+
+class BalanceConflict(BaseModel):
+    """The detail of a 409 when a file disagrees with stored rows where they overlap."""
+
+    message: str
+    conflicts: list[BalanceConflictItem]
+
+
+class ImportJobError(BaseModel):
+    """Why an import job failed: the HTTP status the import would have answered, and its detail."""
+
+    status: int
+    detail: str | BalanceConflict
+
+
+class ImportJobRead(BaseModel):
+    """An import job as returned to the client, never with the file's bytes.
+
+    `result` holds exactly what the import answered, `error` why it failed. Both are read
+    with today's schemas, so a field added to `ImportResult` later must be optional."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: Id
+    account_id: Id
+    filename: str
+    size: int
+    status: ImportJobStatus
+    attempts: int
+    failures: int
+    created_at: datetime
+    claimed_at: datetime | None
+    finished_at: datetime | None
+    batch_id: int | None = Field(validation_alias="import_batch_id")
+    result: ImportResult | None
+    error: ImportJobError | None
 
 
 class ReconciliationRead(BaseModel):
