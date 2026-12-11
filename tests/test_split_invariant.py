@@ -12,7 +12,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ingest import NORMALIZER_VERSION
+from app.matches import create_match
 from app.models import ImportBatch, Transaction, TransactionSplit
+from app.schemas import TransferMatchCreate
 from app.void import void_batch
 from tests.factories import make_account
 from tests.import_helpers import AUTH
@@ -148,6 +150,29 @@ async def test_a_void_still_commits(real: RealDb) -> None:
         .where(TransactionSplit.transaction_id == row_id)
     )
     assert left == 0
+
+
+async def test_a_void_that_restores_a_surviving_row_still_commits(real: RealDb) -> None:
+    fees = await real.category()
+    session, survivor_id, _ = await _commit_row(real, -1_000, [(-1_000, None)])
+    other_session, leaving_id, leaving_batch = await _commit_row(real, 900, [(900, None)])
+    await create_match(
+        session,
+        TransferMatchCreate(source_id=survivor_id, destination_id=leaving_id, gap_category_id=fees),
+    )
+    await session.commit()
+
+    await void_batch(other_session, leaving_batch, "bad export")
+    await other_session.commit()
+
+    left = (
+        await other_session.scalars(
+            select(TransactionSplit.amount_cents).where(
+                TransactionSplit.transaction_id == survivor_id
+            )
+        )
+    ).all()
+    assert left == [-1_000]
 
 
 async def test_an_unknown_account_is_still_a_400(client: AsyncClient) -> None:
