@@ -4,8 +4,10 @@ import argparse
 import asyncio
 import sys
 
+from sqlalchemy.exc import OperationalError
+
 from app.backfill import BackfillPreview, backfill_batch, preview_backfill, rederive_rules
-from app.db import SessionLocal, engine
+from app.db import RETRYABLE_LOCK_ERRORS, SessionLocal, engine
 from app.ingest import NORMALIZER_VERSION
 from app.void import void_batch
 
@@ -121,6 +123,13 @@ def main(argv: list[str] | None = None) -> int:
         deleted = asyncio.run(_void(args.batch_id, args.reason))
     except ValueError as exc:
         print(exc, file=sys.stderr)
+        return 1
+    except OperationalError as exc:
+        # A deadlock with a concurrent match write, or a lock wait cut short: nothing was
+        # deleted, and running the void again succeeds.
+        if getattr(exc.orig, "sqlstate", None) not in RETRYABLE_LOCK_ERRORS:
+            raise
+        print(f"import batch {args.batch_id} is busy; nothing was voided, retry", file=sys.stderr)
         return 1
     print(f"voided batch {args.batch_id}: {deleted} transactions deleted")
     return 0

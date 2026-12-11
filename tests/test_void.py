@@ -2,8 +2,10 @@
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import cli
 from app.cli import build_parser
 from app.ingest import import_rows
 from app.matches import create_match
@@ -123,6 +125,22 @@ async def test_void_deletes_transfer_matches_first(session: AsyncSession) -> Non
 def test_void_requires_a_reason() -> None:
     with pytest.raises(SystemExit):
         build_parser().parse_args(["void", "1"])
+
+
+class _Deadlock(Exception):
+    sqlstate = "40P01"
+
+
+def test_a_void_that_loses_a_deadlock_says_to_retry(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def deadlocked(batch_id: int, reason: str) -> int:
+        raise OperationalError("SELECT", {}, _Deadlock())
+
+    monkeypatch.setattr(cli, "_void", deadlocked)
+
+    assert cli.main(["void", "7", "--reason", "wrong file"]) == 1
+    assert "import batch 7 is busy; nothing was voided, retry" in capsys.readouterr().err
 
 
 async def _splits_of(session: AsyncSession, row: Transaction) -> list[tuple[int | None, int]]:
