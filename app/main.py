@@ -119,6 +119,10 @@ async def lock_timeout_is_a_conflict(request: Request, exc: OperationalError) ->
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
+# SQLSTATEs `create_transaction` answers for; anything else is not the caller's doing.
+FOREIGN_KEY_VIOLATION = "23503"
+UNIQUE_VIOLATION = "23505"
+
 
 @app.get("/health")
 async def health_check(session: Annotated[AsyncSession, Depends(get_session)]) -> dict[str, str]:
@@ -635,10 +639,21 @@ async def create_transaction(
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Unknown account_id or category_id",
-        ) from exc
+        # Only an unknown id or a repeated row is the caller's doing: any other constraint,
+        # such as the one that keeps the splits adding up, is a bug and stays a 500.
+        sqlstate = getattr(exc.orig, "sqlstate", None)
+        if sqlstate == FOREIGN_KEY_VIOLATION:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Unknown account_id or category_id",
+            ) from exc
+        if sqlstate == UNIQUE_VIOLATION:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A transaction with this account, date, balance, amount and occurrence "
+                "already exists",
+            ) from exc
+        raise
     return created
 
 

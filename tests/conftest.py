@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator
 import pytest
 from alembic.config import Config
 from httpx import ASGITransport, AsyncClient
+from psycopg.pq import TransactionStatus
 from pytest_asyncio import fixture
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
@@ -43,12 +44,22 @@ async def _schema() -> AsyncGenerator[None]:
 
 
 @fixture
-async def session(_schema: None) -> AsyncGenerator[AsyncSession]:
+async def connection(_schema: None) -> AsyncGenerator[AsyncConnection]:
+    """Yields a connection inside a transaction that is rolled back after each test."""
+    conn: AsyncConnection = await engine.connect()
+    transaction = await conn.begin()
+    try:
+        yield conn
+    finally:
+        await transaction.rollback()
+        await conn.close()
+
+
+@fixture
+async def session(connection: AsyncConnection) -> AsyncGenerator[AsyncSession]:
     """Yields a session whose writes are rolled back after each test.
 
     Every test starts from the same schema-only database."""
-    connection: AsyncConnection = await engine.connect()
-    transaction = await connection.begin()
     db_session = AsyncSession(
         bind=connection,
         join_transaction_mode="create_savepoint",
@@ -58,8 +69,24 @@ async def session(_schema: None) -> AsyncGenerator[AsyncSession]:
         yield db_session
     finally:
         await db_session.close()
-        await transaction.rollback()
-        await connection.close()
+
+
+@fixture(autouse=True)
+async def _splits_add_up(
+    session: AsyncSession, connection: AsyncConnection
+) -> AsyncGenerator[None]:
+    """Fails a test that left a transaction's splits wrong.
+
+    The test session never really commits, so the deferred triggers that guard the splits
+    never fire. Making them immediate before the rollback runs them on what the test wrote.
+    A test that deliberately breaks the rule commits for real, with `real`."""
+    yield
+    raw = await connection.get_raw_connection()
+    if raw.driver_connection.info.transaction_status == TransactionStatus.INERROR:  # type: ignore[union-attr]
+        # A test that provoked a database error has nothing left to check: the whole
+        # transaction is lost, and with it every row the test wrote.
+        return
+    await connection.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
 
 
 @fixture(autouse=True)

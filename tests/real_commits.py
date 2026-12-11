@@ -16,6 +16,7 @@ from app.db import SessionLocal
 from app.models import (
     Account,
     BankName,
+    Category,
     ImportBatch,
     ImportJob,
     Transaction,
@@ -31,6 +32,7 @@ class RealDb:
         """Starts with nothing to clean up."""
         self._sessions: list[AsyncSession] = []
         self._account_ids: list[int] = []
+        self._category_ids: list[int] = []
         self._tasks: list[asyncio.Task[Any]] = []
         self._processes: list[subprocess.Popen[bytes]] = []
 
@@ -55,6 +57,15 @@ class RealDb:
             self._account_ids.append(account.id)
             return account.id
 
+    async def category(self, **kwargs: Any) -> int:
+        """Commits a category and returns its id; it is deleted at cleanup."""
+        async with SessionLocal() as session:
+            category = Category(**{"name": f"Real category {len(self._category_ids)}", **kwargs})
+            session.add(category)
+            await session.commit()
+            self._category_ids.append(category.id)
+            return category.id
+
     def track_task(self, task: asyncio.Task[Any]) -> None:
         """Cancels the task at cleanup, even if the test failed."""
         self._tasks.append(task)
@@ -66,7 +77,7 @@ class RealDb:
     async def cleanup(self) -> None:
         """Stops tasks and processes, closes sessions, then deletes every committed row.
 
-        Jobs go first, then matches, splits, transactions, batches and accounts."""
+        Jobs go first, then matches, splits, transactions, batches, accounts and categories."""
         for process in self._processes:
             if process.poll() is None:
                 process.kill()
@@ -107,4 +118,5 @@ class RealDb:
                 )
             await session.execute(delete(ImportBatch).where(ImportBatch.account_id.in_(ids)))
             await session.execute(delete(Account).where(Account.id.in_(ids)))
+            await session.execute(delete(Category).where(Category.id.in_(self._category_ids)))
             await session.commit()
