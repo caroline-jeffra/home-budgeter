@@ -44,6 +44,7 @@ from app.idempotency import KeyReusedError, claim, record, request_hash
 from app.importer import ImportRejected, check_upload
 from app.ingest import NORMALIZER_VERSION, PROFILES, normalize_text
 from app.jobs import enqueue_import
+from app.matches import create_match, delete_match, read_match
 from app.models import (
     Account,
     BankName,
@@ -59,6 +60,8 @@ from app.models import (
     PeriodState,
     Transaction,
     TransactionSplit,
+    TransferMatch,
+    TransferMatchRow,
 )
 from app.rules import apply_rules, apply_rules_by_rule, learn_rule, precedence
 from app.schemas import (
@@ -97,6 +100,8 @@ from app.schemas import (
     TransactionCreate,
     TransactionRead,
     TransactionSplitsRead,
+    TransferMatchCreate,
+    TransferMatchRead,
 )
 from app.splits import (
     decided_by_hand,
@@ -979,6 +984,90 @@ async def delete_split(
     answer = await read_all(session, transaction)
     await session.commit()
     return answer
+
+
+MATCH_ERRORS: dict[int | str, dict[str, Any]] = {
+    status.HTTP_404_NOT_FOUND: {"description": "Unknown transaction, match or gap category"},
+    status.HTTP_409_CONFLICT: {
+        "description": "A row is already matched or split, or the gap category is deactivated"
+    },
+    status.HTTP_422_UNPROCESSABLE_CONTENT: {
+        "description": "Same account, wrong signs, or a gap category missing, needless or "
+        "of the transfer kind"
+    },
+}
+
+
+@router.post(
+    "/transfer-matches",
+    response_model=TransferMatchRead,
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        **MATCH_ERRORS,
+        status.HTTP_201_CREATED: {
+            "description": "Matched; `Location` is the match, as `/transfer-matches/{id}`",
+            "headers": {"Location": {"schema": {"type": "string"}}},
+        },
+    },
+)
+async def match_transfer(
+    payload: TransferMatchCreate, response: Response, session: Session
+) -> TransferMatchRead:
+    """Matches an outflow and an inflow in different accounts as one transfer.
+
+    Equal amounts leave both rows out of the budget. When they differ, the gap becomes a split
+    in `gap_category_id` on the larger-magnitude row and counts in the budget. A row can be in
+    one match only, and a split row cannot be matched. While matched, a row's splits cannot be
+    written."""
+    match = await create_match(session, payload)
+    answer = await read_match(session, match)
+    await session.commit()
+    response.headers["Location"] = f"/transfer-matches/{answer.id}"
+    return answer
+
+
+@router.get("/transfer-matches", response_model=list[TransferMatchRead])
+async def list_transfer_matches(
+    session: Session,
+    transaction_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
+    account_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+) -> list[TransferMatchRead]:
+    """Lists matches, oldest first, capped at `limit`.
+
+    `transaction_id` keeps the match a row is on; `account_id` the matches with a row in it."""
+    query = select(TransferMatch)
+    if transaction_id is not None:
+        query = query.where(
+            or_(
+                TransferMatch.source_id == transaction_id,
+                TransferMatch.destination_id == transaction_id,
+            )
+        )
+    if account_id is not None:
+        query = query.where(
+            select(TransferMatchRow.transaction_id)
+            .join(Transaction, Transaction.id == TransferMatchRow.transaction_id)
+            .where(
+                TransferMatchRow.match_id == TransferMatch.id, Transaction.account_id == account_id
+            )
+            .exists()
+        )
+    matches = (await session.scalars(query.order_by(TransferMatch.id).limit(limit))).all()
+    return [await read_match(session, match) for match in matches]
+
+
+@router.delete(
+    "/transfer-matches/{match_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_model=None,
+    responses={status.HTTP_404_NOT_FOUND: MATCH_ERRORS[status.HTTP_404_NOT_FOUND]},
+)
+async def unmatch_transfer(match_id: IdPath, session: Session) -> Response:
+    """Unmatches a transfer, removing its gap split and restoring both rows' single split."""
+    await delete_match(session, match_id)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/transactions", response_model=list[TransactionRead])

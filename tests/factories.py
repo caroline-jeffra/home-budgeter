@@ -27,6 +27,7 @@ from app.models import (
     Transaction,
     TransactionSplit,
     TransferMatch,
+    TransferMatchRow,
 )
 
 _counter = count(1)
@@ -298,5 +299,12 @@ async def make_transfer_match(
         }
     )
     session.add(match)
+    await session.flush()
+    session.add_all(
+        [
+            TransferMatchRow(transaction_id=source.id, match_id=match.id, side="source"),
+            TransferMatchRow(transaction_id=destination.id, match_id=match.id, side="destination"),
+        ]
+    )
     await session.flush()
     return match
