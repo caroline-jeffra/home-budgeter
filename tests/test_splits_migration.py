@@ -174,3 +174,34 @@ async def test_the_downgrade_keeps_the_splits_otherwise(before_splits: None) -> 
     await _move(BEFORE, up=False)
 
     assert await _splits_of(row) == [(-700, first)]
+
+
+INVARIANT = "c5e0f3a8b2d7"
+
+
+async def test_the_invariant_migration_fails_naming_a_wrong_sign_split(
+    before_splits: None,
+) -> None:
+    await _move(SPLITS, up=True)
+    account, first, second = await _seed_account_and_categories()
+    fine = await _row(account, -100, first, 1)
+    await _split(fine, -100, first)
+    mixed = await _row(account, 100, None, 2)
+    await _split(mixed, 150, first)
+    await _split(mixed, -50, second)
+
+    with pytest.raises(RuntimeError, match=rf"do not add up: {mixed}$"):
+        await _move(INVARIANT, up=True)
+
+
+async def test_the_invariant_migration_fails_naming_a_row_with_two_remainders(
+    before_splits: None,
+) -> None:
+    await _move(SPLITS, up=True)
+    account, _, _ = await _seed_account_and_categories()
+    doubled = await _row(account, -500, None, 1)
+    await _split(doubled, -200, None)
+    await _split(doubled, -300, None)
+
+    with pytest.raises(RuntimeError, match=rf"more than one uncategorized split: {doubled}$"):
+        await _move(INVARIANT, up=True)

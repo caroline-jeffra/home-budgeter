@@ -8,6 +8,8 @@ Create Date: 2026-12-11 10:00:00.000000
 
 from collections.abc import Sequence
 
+import sqlalchemy as sa
+
 from alembic import op
 
 # revision identifiers, used by Alembic.
@@ -17,13 +19,49 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
+def _refuse_if_any(query: str, problem: str) -> None:
+    """Fail the migration naming every transaction id the query returns."""
+    ids = list(op.get_bind().execute(sa.text(query)).scalars())
+    if ids:
+        raise RuntimeError(f"{problem}: " + ", ".join(map(str, ids)))
+
+
 def upgrade() -> None:
     """Refuse, at commit, a transaction whose splits do not add up to it.
 
     A zero-amount row has exactly one split of zero. Any other row has at least one split,
     each nonzero and of the row's sign, summing to the row's amount. A row that no longer
     exists is not checked, so a void may delete splits and then rows. A transaction has at
-    most one remainder: a split with no category."""
+    most one remainder: a split with no category.
+
+    Rows already stored are checked first, so a legacy row that breaks either rule fails the
+    migration naming its id instead of failing a later write."""
+    _refuse_if_any(
+        """
+        SELECT t.id FROM transactions t
+        LEFT JOIN transaction_splits s ON s.transaction_id = t.id
+        GROUP BY t.id, t.amount_cents
+        HAVING NOT CASE
+            WHEN t.amount_cents = 0 THEN
+                count(s.id) = 1 AND coalesce(sum(s.amount_cents), 0) = 0
+            ELSE
+                count(s.id) >= 1
+                AND coalesce(sum(s.amount_cents), 0) = t.amount_cents
+                AND count(s.id) FILTER (
+                    WHERE s.amount_cents = 0 OR (s.amount_cents > 0) <> (t.amount_cents > 0)
+                ) = 0
+        END
+        ORDER BY t.id
+        """,
+        "transactions whose splits do not add up",
+    )
+    _refuse_if_any(
+        """
+        SELECT transaction_id FROM transaction_splits WHERE category_id IS NULL
+        GROUP BY transaction_id HAVING count(*) > 1 ORDER BY transaction_id
+        """,
+        "transactions with more than one uncategorized split",
+    )
     op.execute(
         """
         CREATE FUNCTION check_transaction_splits(tid bigint) RETURNS void
