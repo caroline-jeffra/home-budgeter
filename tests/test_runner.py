@@ -221,6 +221,25 @@ async def test_a_bank_that_exports_no_running_balance_fails_with_501(
     assert await stored(session, account_id) == (0, 0)
 
 
+async def test_a_shifted_row_stores_a_job_error_without_its_iban_or_description(
+    session: AsyncSession,
+) -> None:
+    account = await make_account(session, bank_name="abn_amro")
+    shifted = (
+        "12345678,EUR,20260807,20260807,197.15,190.60,"
+        "SEPA Overboeking IBAN NL12ABNA1234567890 NAME Jansen,-6.55,PAS410"
+    )
+
+    outcome, job = await run_upload(session, account.id, csv_bytes([HEADER, shifted]))
+
+    assert outcome is RunOutcome.FAILED
+    assert job.error is not None
+    assert job.error["status"] == 422
+    assert job.error["detail"].startswith("line 2, amount: ")
+    for secret in ("NL12ABNA", "Jansen", "Overboeking"):
+        assert secret not in job.error["detail"]
+
+
 async def test_a_row_that_does_not_parse_fails_with_422(session: AsyncSession) -> None:
     account = await make_account(session, bank_name="abn_amro")
     account_id = account.id
