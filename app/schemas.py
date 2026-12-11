@@ -414,3 +414,89 @@ class ReconciliationRead(BaseModel):
     account_id: Id
     continuous: bool
     gaps: list[ChainBreak]
+
+
+class SplitCreate(BaseModel):
+    """A categorized split carved out of a transaction's remainder."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    category_id: Id
+    amount_cents: Cents
+
+
+class SplitUpdate(BaseModel):
+    """Fields a split edit accepts, at least one of them; neither may be null.
+
+    The amount is signed like the transaction. A remainder's amount cannot be edited, but
+    giving the remainder a category makes it an ordinary split."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    amount_cents: Cents | None = None
+    category_id: Id | None = None
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("send at least one of amount_cents or category_id")
+        for name in self.model_fields_set:
+            if getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be null")
+        return self
+
+
+class SplitRead(BaseModel):
+    """One portion of a transaction. The remainder is the one split with no category."""
+
+    id: int
+    category_id: Id | None
+    amount_cents: Cents
+    is_remainder: bool
+
+
+class TransactionSplitsRead(BaseModel):
+    """A transaction with all its splits, as every split endpoint answers.
+
+    `transfer_match_id` is the match the transaction is on, if any; its splits are then
+    owned by the match and cannot be written."""
+
+    transaction: TransactionRead
+    splits: list[SplitRead]
+    transfer_match_id: int | None
+
+
+class TransferMatchCreate(BaseModel):
+    """Two transactions to match as one transfer: `source_id` the outflow, `destination_id` the
+    inflow, in different accounts.
+
+    When the amounts differ in size, `gap_category_id` names the category the gap is counted
+    in, and it is a 422 to leave it out; on equal amounts it is a 422 to send it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_id: Id
+    destination_id: Id
+    gap_category_id: Id | None = None
+
+    @model_validator(mode="after")
+    def _two_different_rows(self) -> Self:
+        if self.source_id == self.destination_id:
+            raise ValueError("source_id and destination_id must be different transactions")
+        return self
+
+
+class TransferMatchRead(BaseModel):
+    """A transfer match as returned to the client.
+
+    The gap split, when there is one, sits on the larger-magnitude row and counts in
+    `gap_category_id`. `gap_cents` is that split's signed amount, 0 without a gap."""
+
+    id: int
+    source_id: Id
+    destination_id: Id
+    source_amount_cents: Cents
+    destination_amount_cents: Cents
+    gap_split_id: Id | None
+    gap_cents: Cents
+    gap_category_id: Id | None

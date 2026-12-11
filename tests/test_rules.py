@@ -140,7 +140,9 @@ async def test_apply_moves_the_full_amount_split_and_skips_split_rows(
     whole = await make_transaction(session, description="albert heijn")
     whole_split = await make_split(session, whole)
     divided = await make_transaction(session, description="albert heijn", amount_cents=-1_000)
-    await make_split(session, divided, amount_cents=-400)
+    await make_split(
+        session, divided, amount_cents=-400, category_id=(await make_category(session)).id
+    )
     await make_split(session, divided, amount_cents=-600)
 
     assert await apply_rules(session) == 1

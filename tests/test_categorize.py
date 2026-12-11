@@ -83,7 +83,7 @@ async def test_a_split_transaction_cannot_be_categorized_as_a_whole(
     client: AsyncClient, session: AsyncSession
 ) -> None:
     row = await make_transaction(session, amount_cents=-1_000)
-    await make_split(session, row, amount_cents=-400)
+    await make_split(session, row, amount_cents=-400, category_id=(await make_category(session)).id)
     await make_split(session, row, amount_cents=-600)
     category = await make_category(session)
 
@@ -317,7 +317,9 @@ async def test_categorize_errors_come_in_the_documented_order(
 ) -> None:
     retired = await make_category(session, name="Retired", archived_at=datetime(2026, 5, 1))
     split_row = await make_transaction(session)
-    await make_split(session, split_row, amount_cents=-500)
+    await make_split(
+        session, split_row, amount_cents=-500, category_id=(await make_category(session)).id
+    )
     await make_split(session, split_row, amount_cents=-750)
 
     async def categorize(transaction_id: int, category_id: int) -> tuple[int, str]:

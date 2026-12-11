@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import (
     APIRouter,
@@ -26,6 +26,7 @@ from app.auth import require_auth
 from app.budget import (
     activate_period,
     get_period,
+    has_split_in,
     in_month,
     is_uncategorized,
     period_status,
@@ -43,6 +44,7 @@ from app.idempotency import KeyReusedError, claim, record, request_hash
 from app.importer import ImportRejected, check_upload
 from app.ingest import NORMALIZER_VERSION, PROFILES, normalize_text
 from app.jobs import enqueue_import
+from app.matches import create_match, delete_match, read_match
 from app.models import (
     Account,
     BankName,
@@ -58,6 +60,8 @@ from app.models import (
     PeriodState,
     Transaction,
     TransactionSplit,
+    TransferMatch,
+    TransferMatchRow,
 )
 from app.rules import apply_rules, apply_rules_by_rule, learn_rule, precedence
 from app.schemas import (
@@ -89,10 +93,28 @@ from app.schemas import (
     ImportResult,
     ReconciliationRead,
     RulesApplied,
+    SplitCreate,
+    SplitUpdate,
     TransactionCategorize,
     TransactionCategorized,
     TransactionCreate,
     TransactionRead,
+    TransactionSplitsRead,
+    TransferMatchCreate,
+    TransferMatchRead,
+)
+from app.splits import (
+    decided_by_hand,
+    derive_category,
+    find_split,
+    give_to_remainder,
+    lock_transaction,
+    read_all,
+    read_splits,
+    require_remainder,
+    require_row_sign,
+    require_unmatched,
+    take_from_remainder,
 )
 
 app = FastAPI(title="Home Budgeter")
@@ -118,6 +140,10 @@ async def lock_timeout_is_a_conflict(request: Request, exc: OperationalError) ->
 
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
+# SQLSTATEs `create_transaction` answers for; anything else is not the caller's doing.
+FOREIGN_KEY_VIOLATION = "23503"
+UNIQUE_VIOLATION = "23505"
 
 
 @app.get("/health")
@@ -635,10 +661,21 @@ async def create_transaction(
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Unknown account_id or category_id",
-        ) from exc
+        # Only an unknown id or a repeated row is the caller's doing: any other constraint,
+        # such as the one that keeps the splits adding up, is a bug and stays a 500.
+        sqlstate = getattr(exc.orig, "sqlstate", None)
+        if sqlstate == FOREIGN_KEY_VIOLATION:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Unknown account_id or category_id",
+            ) from exc
+        if sqlstate == UNIQUE_VIOLATION:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A transaction with this account, date, balance, amount and occurrence "
+                "already exists",
+            ) from exc
+        raise
     return created
 
 
@@ -680,6 +717,7 @@ async def categorize_transaction(
             status_code=status.HTTP_409_CONFLICT,
             detail="This transaction is split across categories; edit its splits instead",
         )
+    await require_unmatched(session, transaction.id)
 
     transaction.category_id = payload.category_id
     # A cleared row stays marked as decided by hand, so the rules leave it uncategorized.
@@ -709,7 +747,8 @@ async def categorize_transactions(payload: BulkCategorize, session: Session) -> 
     """Sets or clears one category on many transactions, all or nothing.
 
     Checks run in this order: unknown category 404, unknown transactions 404, deactivated
-    category 409, split transactions 409; the detail lists the ids at fault. The rows are
+    category 409, split transactions 409, matched transactions 409; the detail lists the ids
+    at fault. The rows are
     locked in id order, changed together, then an exact rule is learned per distinct
     description in sorted order and the rules run once, all in one commit."""
     category = None
@@ -755,6 +794,23 @@ async def categorize_transactions(payload: BulkCategorize, session: Session) -> 
                 "edit their splits instead"
             ),
         )
+    matched = sorted(
+        (
+            await session.scalars(
+                select(TransferMatchRow.transaction_id).where(
+                    TransferMatchRow.transaction_id.in_(payload.transaction_ids)
+                )
+            )
+        ).all()
+    )
+    if matched:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Transactions {', '.join(map(str, matched))} are owned by a transfer match; "
+                "unmatch them first"
+            ),
+        )
 
     for row in rows:
         row.category_id = payload.category_id
@@ -787,6 +843,252 @@ async def categorize_transactions(payload: BulkCategorize, session: Session) -> 
     )
 
 
+SPLIT_ERRORS: dict[int | str, dict[str, Any]] = {
+    status.HTTP_404_NOT_FOUND: {"description": "Unknown transaction, split or category"},
+    status.HTTP_409_CONFLICT: {
+        "description": "Deactivated category, a transfer match owns the splits, or the "
+        "split cannot be deleted"
+    },
+    status.HTTP_422_UNPROCESSABLE_CONTENT: {
+        "description": "Zero or wrongly signed amount, or the remainder cannot cover it"
+    },
+}
+
+
+@router.get(
+    "/transactions/{transaction_id}/splits",
+    response_model=TransactionSplitsRead,
+    responses={status.HTTP_404_NOT_FOUND: SPLIT_ERRORS[status.HTTP_404_NOT_FOUND]},
+)
+async def get_splits(transaction_id: IdPath, session: Session) -> TransactionSplitsRead:
+    """Reads a transaction with its splits; the one with no category is the remainder."""
+    transaction = await session.scalar(select(Transaction).where(Transaction.id == transaction_id))
+    if transaction is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No transaction with id {transaction_id}",
+        )
+    return await read_all(session, transaction)
+
+
+@router.post(
+    "/transactions/{transaction_id}/splits",
+    response_model=TransactionSplitsRead,
+    status_code=status.HTTP_201_CREATED,
+    responses=SPLIT_ERRORS,
+)
+async def carve_split(
+    transaction_id: IdPath, payload: SplitCreate, session: Session
+) -> TransactionSplitsRead:
+    """Carves a categorized split out of the remainder.
+
+    A row with no remainder is a 422: an uncategorized import is one remainder and carves at
+    once, while a categorized row is split by lowering its split first. Checks run in this
+    order: unknown transaction 404, unknown category 404, deactivated category 409, a row
+    owned by a transfer match 409, then the amount 422."""
+    transaction = await lock_transaction(session, transaction_id)
+    category = await read_for_use(session, payload.category_id)
+    if category is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No category with id {payload.category_id}",
+        )
+    require_active(category)
+    await require_unmatched(session, transaction.id)
+    require_row_sign(transaction, payload.amount_cents)
+    splits = await read_splits(session, transaction.id)
+    require_remainder(splits)
+    await take_from_remainder(session, splits, payload.amount_cents)
+    session.add(
+        TransactionSplit(
+            transaction_id=transaction.id,
+            category_id=category.id,
+            amount_cents=payload.amount_cents,
+        )
+    )
+    await session.flush()
+    splits = await read_splits(session, transaction.id)
+    derive_category(transaction, splits)
+    decided_by_hand(transaction)
+    await session.flush()
+    answer = await read_all(session, transaction)
+    await session.commit()
+    return answer
+
+
+@router.patch(
+    "/transactions/{transaction_id}/splits/{split_id}",
+    response_model=TransactionSplitsRead,
+    responses=SPLIT_ERRORS,
+)
+async def edit_split(
+    transaction_id: IdPath, split_id: IdPath, payload: SplitUpdate, session: Session
+) -> TransactionSplitsRead:
+    """Changes a split's amount or category.
+
+    Lowering a split moves the difference to the remainder, creating it; raising one eats the
+    remainder, else a 422 names the shortfall. The remainder's amount cannot be edited, but
+    giving it a category makes it an ordinary split. Checks run in this order: unknown
+    transaction 404, unknown split 404 (a split of another row too), unknown category 404,
+    deactivated category 409, a row owned by a transfer match 409, then the amounts 422."""
+    transaction = await lock_transaction(session, transaction_id)
+    splits = await read_splits(session, transaction.id)
+    split = find_split(splits, transaction.id, split_id)
+    if payload.category_id is not None:
+        category = await read_for_use(session, payload.category_id)
+        if category is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No category with id {payload.category_id}",
+            )
+        require_active(category)
+    await require_unmatched(session, transaction.id)
+    if payload.amount_cents is not None:
+        if split.category_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="The remainder's amount cannot be edited; carve or edit the other splits",
+            )
+        require_row_sign(transaction, payload.amount_cents)
+        change = payload.amount_cents - split.amount_cents
+        if abs(payload.amount_cents) < abs(split.amount_cents):
+            await give_to_remainder(session, transaction, splits, -change)
+        elif change != 0:
+            await take_from_remainder(session, splits, change)
+        split.amount_cents = payload.amount_cents
+    if payload.category_id is not None:
+        split.category_id = payload.category_id
+    await session.flush()
+    derive_category(transaction, await read_splits(session, transaction.id))
+    decided_by_hand(transaction)
+    await session.flush()
+    answer = await read_all(session, transaction)
+    await session.commit()
+    return answer
+
+
+@router.delete(
+    "/transactions/{transaction_id}/splits/{split_id}",
+    response_model=TransactionSplitsRead,
+    responses=SPLIT_ERRORS,
+)
+async def delete_split(
+    transaction_id: IdPath, split_id: IdPath, session: Session
+) -> TransactionSplitsRead:
+    """Deletes a split, moving its amount to the remainder, creating it if need be.
+
+    Deleting the remainder, or a transaction's only split, is a 409. Checks run in this
+    order: unknown transaction 404, unknown split 404, a row owned by a transfer match 409."""
+    transaction = await lock_transaction(session, transaction_id)
+    splits = await read_splits(session, transaction.id)
+    split = find_split(splits, transaction.id, split_id)
+    await require_unmatched(session, transaction.id)
+    if split.category_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="The remainder cannot be deleted"
+        )
+    if len(splits) == 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A transaction's only split cannot be deleted",
+        )
+    amount = split.amount_cents
+    splits.remove(split)
+    await session.delete(split)
+    await session.flush()
+    await give_to_remainder(session, transaction, splits, amount)
+    derive_category(transaction, await read_splits(session, transaction.id))
+    decided_by_hand(transaction)
+    await session.flush()
+    answer = await read_all(session, transaction)
+    await session.commit()
+    return answer
+
+
+MATCH_ERRORS: dict[int | str, dict[str, Any]] = {
+    status.HTTP_404_NOT_FOUND: {"description": "Unknown transaction, match or gap category"},
+    status.HTTP_409_CONFLICT: {
+        "description": "A row is already matched or split, or the gap category is deactivated"
+    },
+    status.HTTP_422_UNPROCESSABLE_CONTENT: {
+        "description": "Same account, wrong signs, or a gap category missing, needless or "
+        "of the transfer kind"
+    },
+}
+
+
+@router.post(
+    "/transfer-matches",
+    response_model=TransferMatchRead,
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        **MATCH_ERRORS,
+        status.HTTP_201_CREATED: {
+            "description": "Matched; `Location` is the match, as `/transfer-matches/{id}`",
+            "headers": {"Location": {"schema": {"type": "string"}}},
+        },
+    },
+)
+async def match_transfer(
+    payload: TransferMatchCreate, response: Response, session: Session
+) -> TransferMatchRead:
+    """Matches an outflow and an inflow in different accounts as one transfer.
+
+    Equal amounts leave both rows out of the budget. When they differ, the gap becomes a split
+    in `gap_category_id` on the larger-magnitude row and counts in the budget. A row can be in
+    one match only, and a split row cannot be matched. While matched, a row's splits cannot be
+    written."""
+    match = await create_match(session, payload)
+    answer = await read_match(session, match)
+    await session.commit()
+    response.headers["Location"] = f"/transfer-matches/{answer.id}"
+    return answer
+
+
+@router.get("/transfer-matches", response_model=list[TransferMatchRead])
+async def list_transfer_matches(
+    session: Session,
+    transaction_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
+    account_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+) -> list[TransferMatchRead]:
+    """Lists matches, oldest first, capped at `limit`.
+
+    `transaction_id` keeps the match a row is on; `account_id` the matches with a row in it."""
+    query = select(TransferMatch)
+    if transaction_id is not None:
+        query = query.where(
+            or_(
+                TransferMatch.source_id == transaction_id,
+                TransferMatch.destination_id == transaction_id,
+            )
+        )
+    if account_id is not None:
+        query = query.where(
+            select(TransferMatchRow.transaction_id)
+            .join(Transaction, Transaction.id == TransferMatchRow.transaction_id)
+            .where(
+                TransferMatchRow.match_id == TransferMatch.id, Transaction.account_id == account_id
+            )
+            .exists()
+        )
+    matches = (await session.scalars(query.order_by(TransferMatch.id).limit(limit))).all()
+    return [await read_match(session, match) for match in matches]
+
+
+@router.delete(
+    "/transfer-matches/{match_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_model=None,
+    responses={status.HTTP_404_NOT_FOUND: MATCH_ERRORS[status.HTTP_404_NOT_FOUND]},
+)
+async def unmatch_transfer(match_id: IdPath, session: Session) -> Response:
+    """Unmatches a transfer, removing its gap split and restoring both rows' single split."""
+    await delete_match(session, match_id)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.get("/transactions", response_model=list[TransactionRead])
 async def list_transactions(
     session: Session,
@@ -809,7 +1111,7 @@ async def list_transactions(
         )
     query = select(Transaction)
     if category_id is not None:
-        query = query.where(Transaction.category_id == category_id)
+        query = query.where(has_split_in(category_id))
     if uncategorized:
         query = query.where(is_uncategorized())
     if period is not None:

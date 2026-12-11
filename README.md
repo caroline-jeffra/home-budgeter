@@ -168,6 +168,37 @@ Each rule records the `normalizer_version` that produced its token. After a norm
 | `DELETE /category-rules/{id}` | Deletes a rule; rows it already categorized keep their category |
 | `POST /category-rules/apply` | Runs every rule over the uncategorized transactions |
 
+## Splits and transfer matches
+
+Every transaction has at least one split, and its splits always add up to its amount: the database refuses, at commit, a transaction whose splits do not sum to it, a zero split or one signed differently from the row, and a second remainder. A new transaction starts as one split of its whole amount. A transaction's `category_id` is its single split's category, and `null` once it has two or more splits. Month status, the uncategorized list and the `category_id` list filter all read splits, so a row split across two envelopes counts in each.
+
+The one split with no category is the **remainder**: the part nobody has put in an envelope yet. An imported row is a single remainder until it is categorized. Splits are signed like their row, so the amounts are negative for an outflow. Splitting a row never changes its total.
+
+- **Carve** with `POST /transactions/{id}/splits` (`category_id` and `amount_cents`): the amount moves out of the remainder into a new categorized split. A row with no remainder is a `422` ("lower a split first"): an uncategorized import carves at once, while a categorized row is split by lowering its split with `PATCH`, then carving or categorizing the remainder.
+- **Lower** a split with `PATCH /transactions/{id}/splits/{split_id}` and the difference moves to the remainder, which is created if need be. **Raise** one and it eats the remainder; if the remainder is too small the `422` names the shortfall. The remainder's amount cannot be edited, but giving it a `category_id` makes it an ordinary split.
+- **Delete** a split with `DELETE /transactions/{id}/splits/{split_id}` and its amount goes to the remainder. Deleting the remainder, or a row's only split, is a `409`. A remainder that reaches zero disappears.
+- Every split endpoint answers `{transaction, splits, transfer_match_id}`. Checks run in this order: transaction `404`, split `404` (a split of another row too), category `404`, deactivated category `409`, a row owned by a transfer match `409`, then amounts `422`.
+
+A person's split write marks the row `categorized_by: manual`, so the rules leave it alone. The rule run, `PATCH /transactions/{id}/category` and bulk categorize skip or refuse a row with two or more splits.
+
+### Transfer matches
+
+A transfer between your own accounts is matched by hand so it stops counting as spending and income. `POST /transfer-matches` takes `source_id` (the outflow), `destination_id` (the inflow) and, when the amounts differ, a `gap_category_id`. It answers `201` with a `Location` of `/transfer-matches/{id}`. The two rows must be in different accounts, a row can be in one match only, and a row split across categories cannot be matched. Checks run in this order: unknown row `404`, same account or wrong signs `422`, a row already matched `409`, a split row `409`, then the gap category (missing or needless `422`, unknown `404`, deactivated `409`, transfer-kind `422`).
+
+When the two amounts are equal, both rows are left out of every figure and counted in `excluded_transfer_rows`. When they differ, say €500.00 out and €498.50 in, the gap (€1.50) becomes a split in the gap category on the larger-magnitude row, and it counts in that category's envelope or in income; the rest of both rows is excluded. While a row is matched its splits cannot be written (`409`).
+
+`DELETE /transfer-matches/{id}` unmatches: it removes the gap split and restores the row's single split, with its `category_id` and `categorized_by` as before the match. Voiding an import batch that holds one side of a match does the same for the surviving row. `GET /transfer-matches` lists matches, filtered by `transaction_id` and `account_id`, with a `limit`. `gap_cents` is the gap split's signed amount, 0 when there is none.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /transactions/{id}/splits` | Reads a transaction with its splits and the match it is on |
+| `POST /transactions/{id}/splits` | Carves a categorized split out of the remainder |
+| `PATCH /transactions/{id}/splits/{split_id}` | Changes a split's amount (the remainder holds the difference) or category |
+| `DELETE /transactions/{id}/splits/{split_id}` | Deletes a split, moving its amount to the remainder |
+| `POST /transfer-matches` | Matches an outflow and an inflow as one transfer, with a gap split when the amounts differ |
+| `GET /transfer-matches?transaction_id=&account_id=&limit=` | Lists matches |
+| `DELETE /transfer-matches/{id}` | Unmatches, restoring both rows |
+
 ## The monthly ritual
 
 Budgeting runs on envelopes: each month has an expected income, and every cent of it is allocated to an expense category so the allocations sum exactly to the income. A month is a budget period keyed `YYYY-MM` that moves forward only, `planned` then `active` then `closed`.
@@ -178,7 +209,7 @@ Budgeting runs on envelopes: each month has an expected income, and every cent o
 4. Activate the month. It is refused with a `422` unless the allocations sum exactly to the expected income, and activating it closes every earlier month that is still planned or active, so at most one month is active.
 5. Import mid-month and read the status again.
 
-A month must be created as a period before its status can be read; an unknown month is a `404`. The status is computed on every request from transactions by transaction date: allocated, spent and variance per envelope (a refund lowers spending), income expected, actual and variance, the uncategorized group, whether the month balances, and how many rows were excluded as transfers. Rows in a transfer category and rows on either side of a transfer match are left out of every figure. Transactions in a closed month can still be categorized, and its status reflects it.
+A month must be created as a period before its status can be read; an unknown month is a `404`. The status is computed on every request from transactions by transaction date: allocated, spent and variance per envelope (a refund lowers spending), income expected, actual and variance, the uncategorized group, whether the month balances, and how many rows were excluded as transfers. Splits in a transfer category and the splits of rows on either side of a transfer match are left out of every figure, except a match's gap split, which counts in its category. Transactions in a closed month can still be categorized, and its status reflects it.
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -206,7 +237,7 @@ This app is single-user by design via a bearer token rather than a permission mo
 
 ## Data Model
 
-Fourteen tables, grouped by what they are for.
+Fifteen tables, grouped by what they are for.
 
 Accounts and imports:
 
@@ -219,8 +250,9 @@ Accounts and imports:
 Transactions:
 
 - `transactions` Belong to an account and express their amounts as an integer number of cents (not a float). Each row keeps its raw description, the normalized one, a booking date and a transaction date (the date budgeting uses), and the card that paid if the bank names one. Money columns are append-only, enforced by a trigger.
-- `transaction_splits` Assigns portions of a single transaction to different categories in support of making cash withdrawals divisible and categorizable.
-- `transfer_matches` Links the two sides of a transfer between owned accounts.
+- `transaction_splits` Assigns portions of a single transaction to different categories. A transaction always has at least one, they always sum to its amount, and the one with no category is its remainder. Enforced by deferred triggers.
+- `transfer_matches` Links the two sides of a transfer between owned accounts, with the gap split when the amounts differ.
+- `transfer_match_rows` One row per side of a match; its primary key keeps a transaction in at most one match.
 
 People and cards:
 

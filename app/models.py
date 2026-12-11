@@ -422,9 +422,21 @@ class CategoryRule(Base):
 
 
 class TransactionSplit(Base):
-    """A portion of a transaction with a specific category."""
+    """A portion of a transaction. A split with no category is the transaction's remainder.
+
+    The database refuses, at commit, a transaction whose splits do not add up to it, and
+    a second remainder."""
 
     __tablename__ = "transaction_splits"
+    __table_args__ = (
+        Index("ix_transaction_splits_transaction_id", "transaction_id"),
+        Index(
+            "uq_transaction_splits_one_remainder",
+            "transaction_id",
+            unique=True,
+            postgresql_where=text("category_id IS NULL"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     category_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id"))
@@ -435,11 +447,38 @@ class TransactionSplit(Base):
 
 
 class TransferMatch(Base):
-    """A pair of transactions representing a transfer of funds between owned accounts."""
+    """A pair of transactions representing a transfer of funds between owned accounts.
+
+    `source_id` is the outflow, `destination_id` the inflow. When the two amounts differ, the
+    gap is a split on the larger-magnitude row, `gap_split_id`, and counts in the budget; the
+    rest of both rows is excluded. The membership rows below make "a row is in at most one
+    match" a database guarantee."""
 
     __tablename__ = "transfer_matches"
-    __table_args__ = (UniqueConstraint("source_id", "destination_id"),)
+    __table_args__ = (
+        UniqueConstraint("source_id", "destination_id"),
+        CheckConstraint("source_id <> destination_id", name="distinct_rows"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     source_id: Mapped[int] = mapped_column(ForeignKey("transactions.id"))
     destination_id: Mapped[int] = mapped_column(ForeignKey("transactions.id"))
+    gap_split_id: Mapped[int | None] = mapped_column(
+        ForeignKey("transaction_splits.id"), unique=True
+    )
+
+
+class TransferMatchRow(Base):
+    """One side of a transfer match. The primary key keeps a row in one match at most.
+
+    Deleting the match deletes its membership rows."""
+
+    __tablename__ = "transfer_match_rows"
+    __table_args__ = (
+        CheckConstraint("side IN ('source', 'destination')", name="side"),
+        Index("ix_transfer_match_rows_match_id", "match_id"),
+    )
+
+    transaction_id: Mapped[int] = mapped_column(ForeignKey("transactions.id"), primary_key=True)
+    match_id: Mapped[int] = mapped_column(ForeignKey("transfer_matches.id", ondelete="CASCADE"))
+    side: Mapped[str]

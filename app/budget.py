@@ -30,7 +30,9 @@ from app.models import (
     CategoryKind,
     PeriodState,
     Transaction,
+    TransactionSplit,
     TransferMatch,
+    TransferMatchRow,
 )
 from app.schemas import (
     AllocationRead,
@@ -303,18 +305,44 @@ def in_month(key: str) -> ColumnElement[bool]:
     return and_(Transaction.transacted_on >= start, Transaction.transacted_on < following)
 
 
+def on_a_match() -> ColumnElement[bool]:
+    """Rows on either side of a transfer match."""
+    return (
+        select(TransferMatchRow.transaction_id)
+        .where(TransferMatchRow.transaction_id == Transaction.id)
+        .exists()
+    )
+
+
+def is_gap_split() -> ColumnElement[bool]:
+    """Splits that are a transfer match's gap: real money, not part of the transfer."""
+    return TransactionSplit.id.in_(
+        select(TransferMatch.gap_split_id).where(TransferMatch.gap_split_id.is_not(None))
+    )
+
+
 def is_uncategorized() -> ColumnElement[bool]:
-    """Rows with no category that are on neither side of a transfer match."""
+    """Rows with a remainder split, the part with no category, that are on no transfer match."""
     return and_(
-        Transaction.category_id.is_(None),
-        ~select(TransferMatch.id)
+        select(TransactionSplit.id)
         .where(
-            or_(
-                TransferMatch.source_id == Transaction.id,
-                TransferMatch.destination_id == Transaction.id,
-            )
+            TransactionSplit.transaction_id == Transaction.id,
+            TransactionSplit.category_id.is_(None),
         )
         .exists(),
+        ~on_a_match(),
+    )
+
+
+def has_split_in(category_id: int) -> ColumnElement[bool]:
+    """Rows with any split in the category."""
+    return (
+        select(TransactionSplit.id)
+        .where(
+            TransactionSplit.transaction_id == Transaction.id,
+            TransactionSplit.category_id == category_id,
+        )
+        .exists()
     )
 
 
@@ -326,40 +354,56 @@ def _cents(column: SQLColumnExpression[int]) -> ColumnElement[int]:
 async def period_status(session: AsyncSession, key: str) -> BudgetStatus:
     """How a month stands: allocated, spent and variance per envelope, income and the rest.
 
-    A row belongs to the month its `transacted_on` falls in. Rows in a transfer-kind
-    category and rows on either side of a transfer match are left out of every figure and
-    counted once in `excluded_transfer_rows`. Computed in SQL on every call, in any state."""
+    Figures are sums of splits, so a row split across envelopes counts in each. A row belongs
+    to the month its `transacted_on` falls in. A split in a transfer-kind category, and every
+    split of a row on either side of a transfer match except the match's gap split, is left
+    out of every figure; the rows holding any such split are counted once in
+    `excluded_transfer_rows`. Uncategorized is the
+    rows with a remainder split, summed over those splits. Computed in SQL on every call, in
+    any state."""
     period = await get_period(session, key)
     month = in_month(period.period)
     excluded = or_(
         (Category.kind == CategoryKind.TRANSFER).is_(True),
-        Transaction.id.in_(select(TransferMatch.source_id)),
-        Transaction.id.in_(select(TransferMatch.destination_id)),
+        and_(on_a_match(), not_(is_gap_split())),
     )
-    rows = Transaction.__table__.outerjoin(Category, Category.id == Transaction.category_id)
-
-    excluded_rows = await session.scalar(
-        select(func.count()).select_from(rows).where(month, excluded)
-    )
-    sums = (
-        await session.execute(
-            select(Category.id, Category.name, Category.kind, _cents(Transaction.amount_cents))
-            .select_from(rows)
-            .where(month, not_(excluded), Transaction.category_id.is_not(None))
-            .group_by(Category.id, Category.name, Category.kind)
-        )
-    ).all()
-    loose = (
+    cents = TransactionSplit.amount_cents
+    source = TransactionSplit.__table__.join(
+        Transaction.__table__, Transaction.id == TransactionSplit.transaction_id
+    ).outerjoin(Category, Category.id == TransactionSplit.category_id)
+    folded = (
         await session.execute(
             select(
-                func.count(),
-                _cents(case((Transaction.amount_cents > 0, Transaction.amount_cents), else_=0)),
-                _cents(case((Transaction.amount_cents < 0, -Transaction.amount_cents), else_=0)),
+                Category.id,
+                Category.name,
+                Category.kind,
+                excluded.label("excluded"),
+                _cents(cents),
+                _cents(case((cents > 0, cents), else_=0)),
+                _cents(case((cents < 0, -cents), else_=0)),
+                func.array_agg(Transaction.id.distinct()),
             )
-            .select_from(rows)
-            .where(month, is_uncategorized())
+            .select_from(source)
+            .where(month)
+            .group_by(Category.id, Category.name, Category.kind, excluded)
         )
-    ).one()
+    ).all()
+
+    excluded_ids: set[int] = set()
+    loose_ids: set[int] = set()
+    inflow = outflow = 0
+    sums: list[tuple[int, str, CategoryKind, int]] = []
+    for category_id, name, kind, is_excluded, total_cents, positive, negative, ids in folded:
+        if is_excluded:
+            excluded_ids.update(ids)
+        elif category_id is None:
+            loose_ids.update(ids)
+            inflow += positive
+            outflow += negative
+        else:
+            sums.append((category_id, name, kind, total_cents))
+    loose = (len(loose_ids), inflow, outflow)
+    excluded_rows = len(excluded_ids)
     allocations = (
         await session.execute(
             select(Category.id, Category.name, BudgetAllocation.allocated_cents)
@@ -402,7 +446,7 @@ async def period_status(session: AsyncSession, key: str) -> BudgetStatus:
         uncategorized=UncategorizedStatus(
             count=loose[0], inflow_cents=loose[1], outflow_cents=loose[2]
         ),
-        excluded_transfer_rows=excluded_rows or 0,
+        excluded_transfer_rows=excluded_rows,
         allocated_total_cents=total,
         balanced=total == period.expected_income_cents,
     )

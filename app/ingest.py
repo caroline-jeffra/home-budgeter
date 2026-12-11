@@ -19,7 +19,7 @@ from itertools import batched
 from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Account, BankName, Card, Transaction
+from app.models import Account, BankName, Card, Transaction, TransactionSplit
 
 
 def _date_yyyymmdd(raw: str) -> date:
@@ -391,28 +391,32 @@ async def import_parsed(
                         incoming_description=row.raw_description,
                     )
                 )
-        for row in dedup(iter(chunk), stored.keys()):
-            session.add(
-                Transaction(
-                    account_id=account.id,
-                    booked_on=row.booked_on,
-                    transacted_on=row.transacted_on or row.booked_on,
-                    card_identifier=row.card_identifier,
-                    card_id=(
-                        None if row.card_identifier is None else cards.get(row.card_identifier)
-                    ),
-                    amount_cents=row.amount_cents,
-                    balance_before_cents=row.balance_before_cents,
-                    balance_after_cents=row.balance_after_cents,
-                    description=row.description,
-                    raw_description=row.raw_description,
-                    line_no=row.line_no,
-                    occurrence=row.occurrence,
-                    normalizer_version=NORMALIZER_VERSION,
-                    import_batch_id=import_batch_id,
-                )
+        fresh = [
+            Transaction(
+                account_id=account.id,
+                booked_on=row.booked_on,
+                transacted_on=row.transacted_on or row.booked_on,
+                card_identifier=row.card_identifier,
+                card_id=None if row.card_identifier is None else cards.get(row.card_identifier),
+                amount_cents=row.amount_cents,
+                balance_before_cents=row.balance_before_cents,
+                balance_after_cents=row.balance_after_cents,
+                description=row.description,
+                raw_description=row.raw_description,
+                line_no=row.line_no,
+                occurrence=row.occurrence,
+                normalizer_version=NORMALIZER_VERSION,
+                import_batch_id=import_batch_id,
             )
-            inserted += 1
+            for row in dedup(iter(chunk), stored.keys())
+        ]
+        session.add_all(fresh)
+        await session.flush()
+        # Every row starts as one uncategorized split of its whole amount; the rules run next.
+        session.add_all(
+            TransactionSplit(transaction_id=row.id, amount_cents=row.amount_cents) for row in fresh
+        )
+        inserted += len(fresh)
         await session.flush()
 
     return ImportSummary(

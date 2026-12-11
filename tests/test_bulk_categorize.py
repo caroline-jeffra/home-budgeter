@@ -135,7 +135,9 @@ async def test_errors_come_in_the_documented_order(
 ) -> None:
     retired = await make_category(session, name="Retired", archived_at=datetime(2026, 5, 1))
     split_row = await make_transaction(session)
-    await make_split(session, split_row, amount_cents=-500)
+    await make_split(
+        session, split_row, amount_cents=-500, category_id=(await make_category(session)).id
+    )
     await make_split(session, split_row, amount_cents=-750)
 
     no_category = await _bulk(client, {"transaction_ids": [999_999], "category_id": 999_998})
@@ -221,7 +223,9 @@ async def test_a_split_row_is_409_naming_it_and_changes_nothing(
     category = await make_category(session)
     plain = await make_transaction(session)
     split_row = await make_transaction(session)
-    await make_split(session, split_row, amount_cents=-500)
+    await make_split(
+        session, split_row, amount_cents=-500, category_id=(await make_category(session)).id
+    )
     await make_split(session, split_row, amount_cents=-750)
     before = await _snapshot(session)
 
@@ -239,7 +243,9 @@ async def test_unknown_and_split_together_answer_404_with_the_unknown_ids_only(
 ) -> None:
     category = await make_category(session)
     split_row = await make_transaction(session)
-    await make_split(session, split_row, amount_cents=-500)
+    await make_split(
+        session, split_row, amount_cents=-500, category_id=(await make_category(session)).id
+    )
     await make_split(session, split_row, amount_cents=-750)
 
     response = await _bulk(
