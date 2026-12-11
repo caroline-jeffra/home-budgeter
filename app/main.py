@@ -604,7 +604,24 @@ async def list_cards(account_id: IdPath, session: Session) -> Sequence[Card]:
     return result.all()
 
 
-@router.post("/transactions", response_model=TransactionRead, status_code=201)
+TRANSACTION_CREATE_ERRORS: dict[int | str, dict[str, Any]] = {
+    status.HTTP_400_BAD_REQUEST: {"description": "Unknown account_id or category_id"},
+    status.HTTP_409_CONFLICT: {
+        "description": "The transaction already exists, the category is deactivated, or "
+        "another request holds the row"
+    },
+    status.HTTP_422_UNPROCESSABLE_CONTENT: {
+        "description": "Invalid body, or an Idempotency-Key already used with another request"
+    },
+}
+
+
+@router.post(
+    "/transactions",
+    response_model=TransactionRead,
+    status_code=201,
+    responses=TRANSACTION_CREATE_ERRORS,
+)
 async def create_transaction(
     payload: TransactionCreate,
     session: Session,

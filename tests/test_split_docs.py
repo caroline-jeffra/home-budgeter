@@ -15,6 +15,7 @@ async def test_each_new_route_has_a_response_model_and_its_error_responses(
         (SPLITS, "post", "201", {"404", "409", "422"}),
         (SPLIT, "patch", "200", {"404", "409", "422"}),
         (SPLIT, "delete", "200", {"404", "409", "422"}),
+        ("/transactions", "post", "201", {"400", "409", "422"}),
         ("/transfer-matches", "post", "201", {"404", "409", "422"}),
         ("/transfer-matches", "get", "200", set()),
         ("/transfer-matches/{match_id}", "delete", "204", {"404"}),
