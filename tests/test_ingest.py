@@ -118,7 +118,7 @@ def test_a_bad_amount_is_described_by_its_length() -> None:
 def test_a_bad_date_is_quoted_when_it_has_the_date_shape() -> None:
     line = BEA_LINE.replace("20260807,20260807", "20261340,20260807")
     message = str(_parse_error(line))
-    assert message == "line 2, booked_on: '20261340' is not a valid date"
+    assert message == "line 2, booked_on: <8 characters, not a date>"
     assert "Google" not in message
 
 

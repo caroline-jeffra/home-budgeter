@@ -45,7 +45,6 @@ class ImportProfile:
     thousands_separator: str | None
     card_pattern: re.Pattern[str] | None = None
     """Finds the paying card in a description; group 1 is the card identifier."""
-    date_pattern: re.Pattern[str] = re.compile(r"\d{8}")
     """What a valid booking date looks like, before it is read as a calendar date."""
 
     @property
@@ -198,9 +197,9 @@ def _read_row(
         )
     except (ValueError, InvalidOperation):
         if column == "booked_on":
-            message = _bad_value(
-                fields[profile.booked_on], "a date", profile.date_pattern, "is not a valid date"
-            )
+            # Never quoted: an 8-digit account or KvK number shifted into this column looks
+            # like a date.
+            message = f"<{len(fields[profile.booked_on])} characters, not a date>"
         else:
             index = {
                 "amount": profile.amount,

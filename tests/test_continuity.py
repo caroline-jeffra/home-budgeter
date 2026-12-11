@@ -1,6 +1,6 @@
 """Tests for the balance chain and where it breaks."""
 
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import ANY
 
 import pytest
@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.continuity import (
     ChainBreak,
     ContinuityReport,
+    _merge_shared_days,
     chain_breaks,
     classify,
     overlap_window,
@@ -348,8 +349,30 @@ async def test_the_cap_falls_back_to_the_batch_order(
 
     # The (batch, line_no) order puts the fill row after the stored one: one break, as today.
     assert breaks == [ChainBreak(fill_row, DAY, fill.id, 400, 100)]
-    assert "too many rows to merge" in caplog.text
-    assert "100" not in caplog.text.replace("2026", "")
+    [record] = [r for r in caplog.records if r.name == "app.continuity"]
+    assert "past the merge budget" in record.getMessage()
+    # The account, the count of days and the first day: never a row's balance.
+    assert record.args == (account.id, 1, DAY)
+
+
+async def test_the_merge_budget_covers_the_whole_call_not_each_day(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # One row from each of two batches: (1 + 1) * (1 + 1) positions times 2 lanes = 8 states.
+    monkeypatch.setattr("app.continuity.MAX_MERGE_STATES", 8)
+    monkeypatch.setattr("app.continuity.logger.disabled", False)
+    account, stored, fill = await _two_batches(session)
+    later = DAY + timedelta(days=1)
+    await _row(session, account, stored, 2, 300, 400)
+    await _row(session, account, fill, 2, 100, 200)
+    await _row(session, account, stored, 3, 300, 400, day=later)
+    await _row(session, account, fill, 3, 100, 300, day=later)
+
+    with caplog.at_level("WARNING"):
+        await chain_breaks(session, account.id)
+
+    [record] = [r for r in caplog.records if r.name == "app.continuity"]
+    assert record.args == (account.id, 1, later)
 
 
 async def test_a_shared_day_with_a_null_line_no_does_not_raise(session: AsyncSession) -> None:
@@ -402,3 +425,25 @@ async def test_a_single_batch_day_is_unchanged(session: AsyncSession) -> None:
 
     assert await chain_breaks(session, account.id) == [ChainBreak(later, DAY, stored.id, 200, 250)]
     assert row
+
+
+async def test_a_shared_day_voided_mid_call_is_skipped_not_a_500(session: AsyncSession) -> None:
+    account, stored, _ = await _two_batches(session)
+    kept = await _row(session, account, stored, 2, 100, 200)
+
+    # The day was found shared, then a concurrent void removed its rows.
+    breaks = await _merge_shared_days(session, account.id, [], [DAY - timedelta(days=1)])
+
+    assert breaks == []
+    assert kept
+
+
+async def test_rows_tied_on_batch_and_line_no_order_by_id(session: AsyncSession) -> None:
+    account, stored, fill = await _two_batches(session)
+    await _row(session, account, stored, None, 100, 200)
+    second = await _row(session, account, stored, None, 300, 400)
+    await _row(session, account, fill, 2, 900, 950)
+
+    breaks = await chain_breaks(session, account.id)
+
+    assert [b.transaction_id for b in breaks][:1] == [second]

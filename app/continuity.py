@@ -14,7 +14,7 @@ from app.models import Transaction
 logger = logging.getLogger(__name__)
 
 MAX_MERGE_STATES = 200_000
-"""The most DP states one shared day may take before it keeps the `(batch, line_no)` order."""
+"""The most DP states one `chain_breaks` call may spend; days past it keep the batch order."""
 
 
 @dataclass(frozen=True)
@@ -40,9 +40,9 @@ class _Row:
     after: int | None
 
     @property
-    def order(self) -> tuple[int, bool, int]:
-        """The `(batch, line_no)` order, a null `line_no` last, as in SQL."""
-        return (self.batch, self.line_no is None, self.line_no or 0)
+    def order(self) -> tuple[int, bool, int, int]:
+        """The `(batch, line_no, id)` order, a null `line_no` last, as in SQL."""
+        return (self.batch, self.line_no is None, self.line_no or 0, self.id)
 
 
 _CHAIN_COLUMNS = (
@@ -65,11 +65,27 @@ def _step(running: int | None, row: _Row) -> bool:
 
 
 def _chain_filter(account_id: int) -> tuple[ColumnElement[bool], ...]:
-    return (Transaction.account_id == account_id, Transaction.balance_before_cents.is_not(None))
+    """The account's chained rows: imported, with an opening balance."""
+    return (
+        Transaction.account_id == account_id,
+        Transaction.balance_before_cents.is_not(None),
+        Transaction.import_batch_id.is_not(None),
+    )
 
 
-def _merge_day(rows: list[_Row], start: int | None) -> list[_Row] | None:
-    """The order of one shared day's rows with the fewest breaks, or None past the state cap.
+# Ties on `(booked_on, batch, line_no)` fall to the id, so every run sees the same chain.
+_CHAIN_ORDER = (
+    Transaction.booked_on,
+    Transaction.import_batch_id,
+    Transaction.line_no,
+    Transaction.id,
+)
+
+
+def _merge_day(rows: list[_Row], start: int | None, budget: int) -> tuple[list[_Row] | None, int]:
+    """The order of one shared day's rows with the fewest breaks, and the DP states it used.
+
+    None, using no states, when the day would need more than `budget`.
 
     Each batch's rows keep their `line_no` order and the day opens on `start` (None: no row
     before, so the first row is no break). The cost-to-go is computed from every state, then the
@@ -83,8 +99,8 @@ def _merge_day(rows: list[_Row], start: int | None) -> list[_Row] | None:
     states = len(lanes)
     for size in sizes:
         states *= size + 1
-    if states > MAX_MERGE_STATES:
-        return None
+    if states > budget:
+        return None, 0
 
     def running_after(position: tuple[int, ...], last: int | None) -> int | None:
         return start if last is None else lanes[last][position[last] - 1].after
@@ -114,7 +130,7 @@ def _merge_day(rows: list[_Row], start: int | None) -> list[_Row] | None:
     last = None
     while position != sizes:
         running = running_after(position, last)
-        best: tuple[tuple[int, tuple[int, bool, int]], int] | None = None
+        best: tuple[tuple[int, tuple[int, bool, int, int]], int] | None = None
         for lane, lane_rows in enumerate(lanes):
             if position[lane] == sizes[lane]:
                 continue
@@ -126,7 +142,7 @@ def _merge_day(rows: list[_Row], start: int | None) -> list[_Row] | None:
         last = best[1]
         ordered.append(lanes[last][position[last]])
         position = advance(position, last)
-    return ordered
+    return ordered, states
 
 
 async def chain_breaks(session: AsyncSession, account_id: int) -> list[ChainBreak]:
@@ -166,6 +182,8 @@ async def _merge_shared_days(
         by_day.setdefault(record.booked_on, []).append(_row(record))
 
     closes: dict[date, int | None] = {}
+    budget = MAX_MERGE_STATES
+    unmerged: list[date] = []
     merged: list[ChainBreak] = []
     rechecked: set[int] = set()
     for day in days:
@@ -173,26 +191,20 @@ async def _merge_shared_days(
             await session.execute(
                 select(*_CHAIN_COLUMNS)
                 .where(*_chain_filter(account_id), Transaction.booked_on < day)
-                .order_by(
-                    Transaction.booked_on.desc(),
-                    Transaction.import_batch_id.desc(),
-                    Transaction.line_no.desc(),
-                )
+                .order_by(*(column.desc() for column in _CHAIN_ORDER))
                 .limit(1)
             )
         ).first()
         start = None
         if previous is not None:
-            start = closes[previous.booked_on] if previous.booked_on in shared else previous[5]
+            start = closes.get(previous.booked_on, previous.balance_after_cents)
 
-        rows = by_day[day]
-        order = _merge_day(rows, start)
+        # A concurrent void may have removed the day since it was found shared.
+        rows = by_day.get(day, [])
+        order, used = _merge_day(rows, start, budget)
+        budget -= used
         if order is None:
-            logger.warning(
-                "account %s, day %s: too many rows to merge, kept the batch order",
-                account_id,
-                day,
-            )
+            unmerged.append(day)
             order = sorted(rows, key=lambda r: r.order)
         running = start
         for row in order:
@@ -206,7 +218,7 @@ async def _merge_shared_days(
             await session.execute(
                 select(*_CHAIN_COLUMNS)
                 .where(*_chain_filter(account_id), Transaction.booked_on > day)
-                .order_by(Transaction.booked_on, Transaction.import_batch_id, Transaction.line_no)
+                .order_by(*_CHAIN_ORDER)
                 .limit(1)
             )
         ).first()
@@ -221,6 +233,13 @@ async def _merge_shared_days(
                     )
                 )
 
+    if unmerged:
+        logger.warning(
+            "account %s: %d shared days past the merge budget kept the batch order, first %s",
+            account_id,
+            len(unmerged),
+            unmerged[0],
+        )
     kept = [
         b for b in sql_breaks if b.booked_on not in shared and b.transaction_id not in rechecked
     ]
@@ -231,7 +250,7 @@ async def _sql_breaks(session: AsyncSession, account_id: int) -> list[ChainBreak
     """The breaks in the `(booked_on, import_batch_id, line_no)` order, by window function."""
     previous_after = (
         func.lag(Transaction.balance_after_cents)
-        .over(order_by=(Transaction.booked_on, Transaction.import_batch_id, Transaction.line_no))
+        .over(order_by=_CHAIN_ORDER)
         .label("previous_after")
     )
     chain = (
@@ -243,16 +262,13 @@ async def _sql_breaks(session: AsyncSession, account_id: int) -> list[ChainBreak
             Transaction.balance_before_cents,
             previous_after,
         )
-        .where(
-            Transaction.account_id == account_id,
-            Transaction.balance_before_cents.is_not(None),
-        )
+        .where(*_chain_filter(account_id))
         .subquery()
     )
     result = await session.execute(
         select(chain)
         .where(chain.c.previous_after != chain.c.balance_before_cents)
-        .order_by(chain.c.booked_on, chain.c.import_batch_id, chain.c.line_no)
+        .order_by(chain.c.booked_on, chain.c.import_batch_id, chain.c.line_no, chain.c.id)
     )
     return [
         ChainBreak(
