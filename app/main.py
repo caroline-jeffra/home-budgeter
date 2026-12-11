@@ -717,6 +717,7 @@ async def categorize_transaction(
             status_code=status.HTTP_409_CONFLICT,
             detail="This transaction is split across categories; edit its splits instead",
         )
+    await require_unmatched(session, transaction.id)
 
     transaction.category_id = payload.category_id
     # A cleared row stays marked as decided by hand, so the rules leave it uncategorized.
@@ -746,7 +747,8 @@ async def categorize_transactions(payload: BulkCategorize, session: Session) -> 
     """Sets or clears one category on many transactions, all or nothing.
 
     Checks run in this order: unknown category 404, unknown transactions 404, deactivated
-    category 409, split transactions 409; the detail lists the ids at fault. The rows are
+    category 409, split transactions 409, matched transactions 409; the detail lists the ids
+    at fault. The rows are
     locked in id order, changed together, then an exact rule is learned per distinct
     description in sorted order and the rules run once, all in one commit."""
     category = None
@@ -790,6 +792,23 @@ async def categorize_transactions(payload: BulkCategorize, session: Session) -> 
             detail=(
                 f"Transactions {', '.join(map(str, split_up))} are split across categories; "
                 "edit their splits instead"
+            ),
+        )
+    matched = sorted(
+        (
+            await session.scalars(
+                select(TransferMatchRow.transaction_id).where(
+                    TransferMatchRow.transaction_id.in_(payload.transaction_ids)
+                )
+            )
+        ).all()
+    )
+    if matched:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Transactions {', '.join(map(str, matched))} are owned by a transfer match; "
+                "unmatch them first"
             ),
         )
 

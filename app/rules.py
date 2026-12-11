@@ -14,6 +14,7 @@ from app.models import (
     MatchType,
     Transaction,
     TransactionSplit,
+    TransferMatchRow,
 )
 
 
@@ -97,7 +98,8 @@ async def apply_rules_by_rule(
     Only rules whose category is active run; a rule of a deactivated category is dormant.
 
     Rows already categorized are never touched, nor are rows a person cleared by
-    hand, nor rows split across categories. The candidate rows are locked in id order.
+    hand, nor rows split across categories, nor rows a transfer match owns. The candidate
+    rows are locked in id order.
     `import_batch_id` limits the run to one import. Each rule's `times_applied` is
     incremented in SQL and the loaded rules are refreshed."""
     rules = sorted(
@@ -124,6 +126,7 @@ async def apply_rules_by_rule(
         Transaction.category_id.is_(None),
         Transaction.categorized_by.is_(None),
         Transaction.id.not_in(split_up),
+        Transaction.id.not_in(select(TransferMatchRow.transaction_id)),
         candidates(rules),
     )
     if import_batch_id is not None:

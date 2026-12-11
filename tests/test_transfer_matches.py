@@ -18,9 +18,11 @@ from app.models import (
     TransactionSplit,
     TransferMatchRow,
 )
+from app.rules import apply_rules
 from tests.factories import (
     make_account,
     make_category,
+    make_rule,
     make_split,
     make_transaction,
     make_transfer_match,
@@ -307,3 +309,56 @@ async def test_the_endpoints_require_auth(client: AsyncClient) -> None:
     assert (await client.post("/transfer-matches", json={})).status_code == 401
     assert (await client.get("/transfer-matches")).status_code == 401
     assert (await client.delete("/transfer-matches/1")).status_code == 401
+
+
+async def test_categorizing_a_matched_row_is_409_and_changes_nothing(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    source, destination = await _pair(session)
+    await make_transfer_match(session, source, destination)
+    groceries = await make_category(session)
+
+    response = await client.patch(
+        f"/transactions/{source.id}/category",
+        json={"category_id": groceries.id, "learn": False},
+        headers=AUTH,
+    )
+
+    assert response.status_code == 409
+    assert "transfer match" in response.json()["detail"]
+    await session.refresh(source)
+    assert (source.category_id, source.categorized_by) == (None, None)
+
+
+async def test_bulk_categorizing_a_matched_row_is_409_naming_it(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    source, destination = await _pair(session)
+    await make_transfer_match(session, source, destination)
+    plain = await make_transaction(session)
+    groceries = await make_category(session)
+
+    response = await client.post(
+        "/transactions/categorize",
+        json={"transaction_ids": [plain.id, destination.id], "category_id": groceries.id},
+        headers=AUTH,
+    )
+
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert str(destination.id) in detail
+    assert str(plain.id) not in detail
+
+
+async def test_the_rule_run_leaves_a_matched_row_alone(session: AsyncSession) -> None:
+    rule = await make_rule(session)
+    source, destination = await _pair(session, description=rule.match_token)
+    await make_transfer_match(session, source, destination)
+    loose = await make_transaction(session, description=rule.match_token)
+
+    assert await apply_rules(session) == 1
+
+    await session.refresh(source)
+    await session.refresh(loose)
+    assert source.category_id is None
+    assert loose.category_id == rule.category_id
