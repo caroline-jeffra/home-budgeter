@@ -57,14 +57,19 @@ async def _seed_account_and_categories() -> tuple[int, int, int]:
     return account, first, second
 
 
-async def _row(account: int, amount: int, category: int | None, line: int) -> int:
+async def _row(
+    account: int, amount: int, category: int | None, line: int, by: str | None = None
+) -> int:
     rows = await _sql(
         "INSERT INTO transactions (account_id, booked_on, transacted_on, amount_cents, "
-        "category_id, description, raw_description, normalizer_version, line_no) "
-        "VALUES (:a, '2026-01-15', '2026-01-15', :amount, :c, 'd', 'd', 1, :line) RETURNING id",
+        "category_id, categorized_by, description, raw_description, normalizer_version, "
+        "line_no) "
+        "VALUES (:a, '2026-01-15', '2026-01-15', :amount, :c, :by, 'd', 'd', 1, :line) "
+        "RETURNING id",
         a=account,
         amount=amount,
         c=category,
+        by=by,
         line=line,
     )
     return int(rows[0][0])
@@ -102,6 +107,38 @@ async def test_the_migration_repairs_and_backfills(before_splits: None) -> None:
 
     assert await _splits_of(wrong) == [(-1_000, first)]
     assert await _splits_of(missing) == [(-500, second)]
+    assert await _splits_of(divided) == [(-200, first), (-500, None)]
+
+
+async def _row_category(row: int) -> tuple[int | None, str | None]:
+    rows = await _sql("SELECT category_id, categorized_by FROM transactions WHERE id = :t", t=row)
+    return rows[0][0], rows[0][1]
+
+
+async def test_an_undecided_row_keeps_its_splits_category(before_splits: None) -> None:
+    account, first, _ = await _seed_account_and_categories()
+    undecided = await _row(account, -300, None, 1)
+    await _split(undecided, -300, first)
+    cleared = await _row(account, -400, None, 2, by="manual")
+    await _split(cleared, -400, first)
+
+    await _move(SPLITS, up=True)
+
+    assert await _splits_of(undecided) == [(-300, first)]
+    assert await _row_category(undecided) == (first, "manual")
+    assert await _splits_of(cleared) == [(-400, None)]
+    assert await _row_category(cleared) == (None, "manual")
+
+
+async def test_a_row_with_several_splits_loses_its_stale_category(before_splits: None) -> None:
+    account, first, second = await _seed_account_and_categories()
+    divided = await _row(account, -700, second, 1, by="rule")
+    await _split(divided, -200, first)
+    await _split(divided, -500, None)
+
+    await _move(SPLITS, up=True)
+
+    assert (await _row_category(divided))[0] is None
     assert await _splits_of(divided) == [(-200, first), (-500, None)]
 
 

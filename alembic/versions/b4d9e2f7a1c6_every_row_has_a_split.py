@@ -23,8 +23,10 @@ def upgrade() -> None:
     """Index the splits by transaction, then repair and backfill them.
 
     A row with exactly one split takes that split's amount and category from the row (the
-    row wins: the rule run and categorize write the row first). A row with no split gets one
-    full-amount split. Several splits that do not sum to the row's amount fail the migration."""
+    row wins: the rule run and categorize write the row first), except that an undecided row
+    with no category first takes its split's category, so none is lost. A row with several
+    splits gets a null category. A row with no split gets one full-amount split. Several
+    splits that do not sum to the row's amount fail the migration."""
     bind = op.get_bind()
     broken = bind.execute(
         sa.text(
@@ -46,6 +48,26 @@ def upgrade() -> None:
 
     op.create_index(
         "ix_transaction_splits_transaction_id", "transaction_splits", ["transaction_id"]
+    )
+    # A row nobody decided, whose only split carries a category, takes the split's category
+    # rather than losing it; a row a person cleared stays cleared.
+    op.execute(
+        """
+        UPDATE transactions t
+        SET category_id = s.category_id, categorized_by = 'manual'
+        FROM transaction_splits s
+        WHERE s.transaction_id = t.id
+          AND t.category_id IS NULL AND t.categorized_by IS NULL AND s.category_id IS NOT NULL
+          AND (SELECT count(*) FROM transaction_splits o WHERE o.transaction_id = t.id) = 1
+        """
+    )
+    # A row with several splits has no single category.
+    op.execute(
+        """
+        UPDATE transactions t SET category_id = NULL
+        WHERE t.category_id IS NOT NULL
+          AND (SELECT count(*) FROM transaction_splits o WHERE o.transaction_id = t.id) > 1
+        """
     )
     op.execute(
         """
