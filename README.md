@@ -105,6 +105,8 @@ Banks that export no running balance are not supported yet; their import fails l
 
 The account's imported rows form a balance chain: each row's opening balance should equal the previous row's closing balance. A break in that chain is how the system knows something is missing or wrong.
 
+Rows order by booking date, then batch, then line in the file. On a day holding rows from two or more batches, each batch keeps its file order and the batches interleave to follow the balances, so a file that fills a hole in the middle of a day does not break the chain.
+
 | Case | What it is | How it is detected | What the import does |
 | --- | --- | --- | --- |
 | Duplicate file | The exact same file uploaded again | File hash matches a stored batch | Answers `200` at once with the original batch and `already_imported: true`; nothing is written |
