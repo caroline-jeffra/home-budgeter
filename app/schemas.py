@@ -414,3 +414,53 @@ class ReconciliationRead(BaseModel):
     account_id: Id
     continuous: bool
     gaps: list[ChainBreak]
+
+
+class SplitCreate(BaseModel):
+    """A categorized split carved out of a transaction's remainder."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    category_id: Id
+    amount_cents: Cents
+
+
+class SplitUpdate(BaseModel):
+    """Fields a split edit accepts, at least one of them; neither may be null.
+
+    The amount is signed like the transaction. A remainder's amount cannot be edited, but
+    giving the remainder a category makes it an ordinary split."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    amount_cents: Cents | None = None
+    category_id: Id | None = None
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("send at least one of amount_cents or category_id")
+        for name in self.model_fields_set:
+            if getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be null")
+        return self
+
+
+class SplitRead(BaseModel):
+    """One portion of a transaction. The remainder is the one split with no category."""
+
+    id: int
+    category_id: Id | None
+    amount_cents: Cents
+    is_remainder: bool
+
+
+class TransactionSplitsRead(BaseModel):
+    """A transaction with all its splits, as every split endpoint answers.
+
+    `transfer_match_id` is the match the transaction is on, if any; its splits are then
+    owned by the match and cannot be written."""
+
+    transaction: TransactionRead
+    splits: list[SplitRead]
+    transfer_match_id: int | None
