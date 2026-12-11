@@ -12,6 +12,7 @@ from tests.factories import (
     make_account,
     make_budget_period,
     make_category,
+    make_split,
     make_transaction,
     make_transfer_match,
 )
@@ -161,6 +162,30 @@ async def test_category_filter_keeps_only_that_category(
     await make_transaction(session)
 
     assert await _listed(client, f"category_id={groceries.id}") == [inside.id]
+
+
+async def test_category_filter_keeps_a_row_with_any_split_in_the_category(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    food = await make_category(session)
+    fun = await make_category(session)
+    divided = await make_transaction(session, amount_cents=-1_000)
+    await make_split(session, divided, amount_cents=-400, category_id=food.id)
+    await make_split(session, divided, amount_cents=-600, category_id=fun.id)
+
+    assert await _listed(client, f"category_id={food.id}") == [divided.id]
+    assert await _listed(client, f"category_id={fun.id}") == [divided.id]
+
+
+async def test_uncategorized_filter_keeps_a_row_with_a_remainder_split(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    food = await make_category(session)
+    partly = await make_transaction(session, amount_cents=-1_000)
+    await make_split(session, partly, amount_cents=-400, category_id=food.id)
+    await make_split(session, partly, amount_cents=-600)
+
+    assert await _listed(client, "uncategorized=true") == [partly.id]
 
 
 async def test_an_unknown_category_filter_lists_nothing(

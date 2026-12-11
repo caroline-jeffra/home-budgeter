@@ -13,6 +13,7 @@ from tests.factories import (
     make_budget_allocation,
     make_budget_period,
     make_category,
+    make_split,
     make_transaction,
     make_transfer_match,
 )
@@ -260,3 +261,54 @@ async def test_an_unknown_period_is_404_and_a_malformed_one_422(client: AsyncCli
 
 async def test_status_requires_auth(client: AsyncClient) -> None:
     assert (await client.get("/budget-periods/2026-05/status")).status_code == 401
+
+
+async def test_a_row_split_across_two_envelopes_counts_in_each(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    await make_budget_period(session, period="2026-05")
+    food = await make_category(session, name="Food")
+    fun = await make_category(session, name="Fun")
+    row = await make_transaction(session, booked_on=MAY, amount_cents=-1_000)
+    await make_split(session, row, amount_cents=-400, category_id=food.id)
+    await make_split(session, row, amount_cents=-600, category_id=fun.id)
+
+    body = await _status(client)
+
+    assert [(e["name"], e["spent_cents"]) for e in body["envelopes"]] == [
+        ("Food", 400),
+        ("Fun", 600),
+    ]
+    assert body["uncategorized"] == {"count": 0, "inflow_cents": 0, "outflow_cents": 0}
+
+
+async def test_a_remainder_counts_as_uncategorized_with_its_own_amount(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    await make_budget_period(session, period="2026-05")
+    food = await make_category(session, name="Food")
+    row = await make_transaction(session, booked_on=MAY, amount_cents=-1_000)
+    await make_split(session, row, amount_cents=-400, category_id=food.id)
+    await make_split(session, row, amount_cents=-600)
+
+    body = await _status(client)
+
+    assert [(e["name"], e["spent_cents"]) for e in body["envelopes"]] == [("Food", 400)]
+    assert body["uncategorized"] == {"count": 1, "inflow_cents": 0, "outflow_cents": 600}
+
+
+async def test_a_split_in_a_transfer_category_is_excluded_and_the_rest_counts(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    await make_budget_period(session, period="2026-05")
+    transfer = await make_category(session, name="Between", kind=CategoryKind.TRANSFER)
+    food = await make_category(session, name="Food")
+    row = await make_transaction(session, booked_on=MAY, amount_cents=-1_000)
+    await make_split(session, row, amount_cents=-300, category_id=transfer.id)
+    await make_split(session, row, amount_cents=-700, category_id=food.id)
+
+    body = await _status(client)
+
+    assert [(e["name"], e["spent_cents"]) for e in body["envelopes"]] == [("Food", 700)]
+    assert body["excluded_transfer_rows"] == 1
+    assert body["uncategorized"]["count"] == 0

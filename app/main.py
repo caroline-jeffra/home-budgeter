@@ -26,6 +26,7 @@ from app.auth import require_auth
 from app.budget import (
     activate_period,
     get_period,
+    has_split_in,
     in_month,
     is_uncategorized,
     period_status,
@@ -824,7 +825,7 @@ async def list_transactions(
         )
     query = select(Transaction)
     if category_id is not None:
-        query = query.where(Transaction.category_id == category_id)
+        query = query.where(has_split_in(category_id))
     if uncategorized:
         query = query.where(is_uncategorized())
     if period is not None:
