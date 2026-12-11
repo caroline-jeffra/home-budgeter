@@ -40,7 +40,7 @@ from app.synth import (
     to_bytes,
 )
 from tests.factories import make_account, make_import_batch
-from tests.import_helpers import bytes_upload, upload_and_run
+from tests.import_helpers import AUTH, bytes_upload, upload_and_run
 from tests.test_continuity import _upload
 from tests.test_ingest import DUTCH_STYLE, HEADER
 
@@ -332,12 +332,12 @@ async def test_a_gapped_file_opens_one_gap_and_the_full_file_closes_it(
     account = await make_account(session)
     rows = list(generate(seed=21, count=200, start=START))
 
-    # Drop one whole day: a gap ending mid-day fills as a conflict, a known continuity bug.
-    day = rows[82].booked_on
-    start = next(i for i, row in enumerate(rows) if row.booked_on == day)
-    end = next(i for i, row in enumerate(rows) if row.booked_on > day)
+    # Drop rows 79-80, a run inside one day: the fill shares that day with stored rows.
+    start, length = 79, 2
+    end = start + length
+    assert rows[start - 1].booked_on == rows[start].booked_on == rows[end].booked_on
 
-    gapped = gap(rows, start=start, length=end - start)
+    gapped = gap(rows, start=start, length=length)
     first = await _upload(client, session, account.id, list(render(gapped)))
     assert first.status_code == 200
     assert first.json()["gaps_opened"] == [
@@ -355,6 +355,8 @@ async def test_a_gapped_file_opens_one_gap_and_the_full_file_closes_it(
     assert second.json()["inserted"] == end - start
     assert second.json()["gaps_closed"] == first.json()["gaps_opened"]
     assert second.json()["gaps_opened"] == []
+    reconciliation = await client.get(f"/accounts/{account.id}/reconciliation", headers=AUTH)
+    assert reconciliation.json()["continuous"] is True
 
 
 async def test_a_forked_file_is_a_conflict_and_writes_nothing(
