@@ -45,7 +45,6 @@ class ImportProfile:
     thousands_separator: str | None
     card_pattern: re.Pattern[str] | None = None
     """Finds the paying card in a description; group 1 is the card identifier."""
-    """What a valid booking date looks like, before it is read as a calendar date."""
 
     @property
     def amount_pattern(self) -> re.Pattern[str]:

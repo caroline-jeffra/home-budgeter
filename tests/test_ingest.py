@@ -115,14 +115,14 @@ def test_a_bad_amount_is_described_by_its_length() -> None:
     )
 
 
-def test_a_bad_date_is_quoted_when_it_has_the_date_shape() -> None:
+def test_an_impossible_date_is_never_quoted() -> None:
     line = BEA_LINE.replace("20260807,20260807", "20261340,20260807")
     message = str(_parse_error(line))
     assert message == "line 2, booked_on: <8 characters, not a date>"
     assert "Google" not in message
 
 
-def test_a_bad_date_without_the_date_shape_is_not_quoted() -> None:
+def test_a_non_date_is_described_by_its_length() -> None:
     line = BEA_LINE.replace("20260807,20260807", "not-a-date-at-all,20260807")
     message = str(_parse_error(line))
     assert message == "line 2, booked_on: <17 characters, not a date>"
