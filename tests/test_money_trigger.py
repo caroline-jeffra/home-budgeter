@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ingest import import_rows
-from app.models import CategorizedBy, Transaction
+from app.models import CategorizedBy, Transaction, TransactionSplit
 from tests.factories import make_account, make_category, make_import_batch
 from tests.test_ingest import HEADER, TRTP_LINE
 
@@ -92,6 +92,7 @@ async def test_the_void_gate_deletes_only_its_batch(session: AsyncSession) -> No
     assert row.import_batch_id is not None
     await _open_void_gate(session, row.import_batch_id)
 
+    await session.execute(delete(TransactionSplit).where(TransactionSplit.transaction_id == row.id))
     await session.execute(delete(Transaction).where(Transaction.id == row.id))
 
     remaining = await session.scalar(

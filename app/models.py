@@ -425,6 +425,7 @@ class TransactionSplit(Base):
     """A portion of a transaction with a specific category."""
 
     __tablename__ = "transaction_splits"
+    __table_args__ = (Index("ix_transaction_splits_transaction_id", "transaction_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     category_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id"))

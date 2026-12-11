@@ -13,7 +13,15 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import SessionLocal
-from app.models import Account, BankName, ImportBatch, ImportJob, Transaction
+from app.models import (
+    Account,
+    BankName,
+    ImportBatch,
+    ImportJob,
+    Transaction,
+    TransactionSplit,
+    TransferMatch,
+)
 
 
 class RealDb:
@@ -58,7 +66,7 @@ class RealDb:
     async def cleanup(self) -> None:
         """Stops tasks and processes, closes sessions, then deletes every committed row.
 
-        Jobs go first, then transactions, batches and accounts."""
+        Jobs go first, then matches, splits, transactions, batches and accounts."""
         for process in self._processes:
             if process.poll() is None:
                 process.kill()
@@ -84,6 +92,15 @@ class RealDb:
             for batch_id in batch_ids.all():
                 await session.execute(
                     select(func.set_config("app.void_batch_id", str(batch_id), True))
+                )
+                rows = select(Transaction.id).where(Transaction.import_batch_id == batch_id)
+                await session.execute(
+                    delete(TransferMatch).where(
+                        TransferMatch.source_id.in_(rows) | TransferMatch.destination_id.in_(rows)
+                    )
+                )
+                await session.execute(
+                    delete(TransactionSplit).where(TransactionSplit.transaction_id.in_(rows))
                 )
                 await session.execute(
                     delete(Transaction).where(Transaction.import_batch_id == batch_id)

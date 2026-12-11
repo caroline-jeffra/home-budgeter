@@ -30,10 +30,10 @@ from app.ingest import (
     parse,
     parse_cents,
 )
-from app.models import ImportBatch, ImportJob, ImportJobStatus, Transaction
+from app.models import ImportBatch, ImportJob, ImportJobStatus, Transaction, TransactionSplit
 from app.runner import RunOutcome, run_next
 from app.void import void_batch
-from tests.factories import make_account, make_import_batch
+from tests.factories import make_account, make_category, make_import_batch, make_rule
 from tests.import_helpers import AUTH, bytes_upload, upload_and_run
 from tests.import_helpers import csv_upload as _csv_upload
 
@@ -677,3 +677,27 @@ async def test_import_integrity_error_is_409(client: AsyncClient, session: Async
 
     assert response.status_code == 409
     assert "retry" in response.json()["detail"]
+
+
+async def test_every_imported_row_ends_with_one_split_matching_its_category(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    account = await make_account(session)
+    category = await make_category(session)
+    await make_rule(session, category, match_token="kiosk")
+
+    response = await upload_and_run(client, session, account.id, _csv_upload(TWO_ROWS))
+
+    assert response.status_code == 200
+    assert response.json()["inserted"] == 2
+    rows = (await session.scalars(select(Transaction).order_by(Transaction.id))).all()
+    assert [row.category_id for row in rows] == [category.id, None]
+    for row in rows:
+        splits = (
+            await session.scalars(
+                select(TransactionSplit).where(TransactionSplit.transaction_id == row.id)
+            )
+        ).all()
+        assert [(s.amount_cents, s.category_id) for s in splits] == [
+            (row.amount_cents, row.category_id)
+        ]

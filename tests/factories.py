@@ -5,6 +5,7 @@ from datetime import date
 from itertools import count
 from typing import Any
 
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ingest import NORMALIZER_VERSION
@@ -29,6 +30,9 @@ from app.models import (
 )
 
 _counter = count(1)
+# The split `make_transaction` gave each row, by transaction id. The first `make_split` on a
+# row deletes it, so a test that builds its own splits starts from none.
+_default_splits: dict[int, int] = {}
 
 
 async def make_account(session: AsyncSession, **kwargs: Any) -> Account:
@@ -94,7 +98,8 @@ async def make_transaction(
     """Builds a transaction, creating an account if none is given.
 
     `category_id` and `categorized_by` are both unset. An uncategorized
-    transaction should not claim to have been categorized."""
+    transaction should not claim to have been categorized. The row gets its one
+    full-amount split, in the row's category; `make_split` replaces it."""
     if account is None:
         account = await make_account(session)
     n = next(_counter)
@@ -111,6 +116,14 @@ async def make_transaction(
     )
     session.add(transaction)
     await session.flush()
+    default = TransactionSplit(
+        transaction_id=transaction.id,
+        category_id=transaction.category_id,
+        amount_cents=transaction.amount_cents,
+    )
+    session.add(default)
+    await session.flush()
+    _default_splits[transaction.id] = default.id
     return transaction
 
 
@@ -246,9 +259,14 @@ async def make_split(
     transaction: Transaction | None = None,
     **kwargs: Any,
 ) -> TransactionSplit:
-    """Builds the single full-amount split."""
+    """Builds a split, by default the full amount.
+
+    The first split built on a row replaces the one `make_transaction` gave it."""
     if transaction is None:
         transaction = await make_transaction(session)
+    default_id = _default_splits.pop(transaction.id, None)
+    if default_id is not None:
+        await session.execute(delete(TransactionSplit).where(TransactionSplit.id == default_id))
     split = TransactionSplit(
         **{
             "transaction_id": transaction.id,
