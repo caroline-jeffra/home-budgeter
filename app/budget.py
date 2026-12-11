@@ -14,6 +14,7 @@ from sqlalchemy import (
     func,
     insert,
     literal,
+    not_,
     or_,
     select,
     update,
@@ -31,6 +32,7 @@ from app.models import (
     Transaction,
     TransactionSplit,
     TransferMatch,
+    TransferMatchRow,
 )
 from app.schemas import (
     AllocationRead,
@@ -306,14 +308,16 @@ def in_month(key: str) -> ColumnElement[bool]:
 def on_a_match() -> ColumnElement[bool]:
     """Rows on either side of a transfer match."""
     return (
-        select(TransferMatch.id)
-        .where(
-            or_(
-                TransferMatch.source_id == Transaction.id,
-                TransferMatch.destination_id == Transaction.id,
-            )
-        )
+        select(TransferMatchRow.transaction_id)
+        .where(TransferMatchRow.transaction_id == Transaction.id)
         .exists()
+    )
+
+
+def is_gap_split() -> ColumnElement[bool]:
+    """Splits that are a transfer match's gap: real money, not part of the transfer."""
+    return TransactionSplit.id.in_(
+        select(TransferMatch.gap_split_id).where(TransferMatch.gap_split_id.is_not(None))
     )
 
 
@@ -352,15 +356,16 @@ async def period_status(session: AsyncSession, key: str) -> BudgetStatus:
 
     Figures are sums of splits, so a row split across envelopes counts in each. A row belongs
     to the month its `transacted_on` falls in. A split in a transfer-kind category, and every
-    split of a row on either side of a transfer match, is left out of every figure; the rows
-    holding any such split are counted once in `excluded_transfer_rows`. Uncategorized is the
+    split of a row on either side of a transfer match except the match's gap split, is left
+    out of every figure; the rows holding any such split are counted once in
+    `excluded_transfer_rows`. Uncategorized is the
     rows with a remainder split, summed over those splits. Computed in SQL on every call, in
     any state."""
     period = await get_period(session, key)
     month = in_month(period.period)
     excluded = or_(
         (Category.kind == CategoryKind.TRANSFER).is_(True),
-        on_a_match(),
+        and_(on_a_match(), not_(is_gap_split())),
     )
     cents = TransactionSplit.amount_cents
     source = TransactionSplit.__table__.join(

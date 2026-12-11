@@ -312,3 +312,64 @@ async def test_a_split_in_a_transfer_category_is_excluded_and_the_rest_counts(
     assert [(e["name"], e["spent_cents"]) for e in body["envelopes"]] == [("Food", 700)]
     assert body["excluded_transfer_rows"] == 1
     assert body["uncategorized"]["count"] == 0
+
+
+async def test_an_exact_match_is_excluded_and_both_rows_are_counted(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    await make_budget_period(session, period="2026-05")
+    sent = await make_transaction(session, booked_on=MAY, amount_cents=-50_000)
+    received = await make_transaction(session, booked_on=MAY, amount_cents=50_000)
+    await make_transfer_match(session, sent, received)
+
+    body = await _status(client)
+
+    assert body["envelopes"] == []
+    assert body["income"]["actual_cents"] == 0
+    assert body["uncategorized"] == {"count": 0, "inflow_cents": 0, "outflow_cents": 0}
+    assert body["excluded_transfer_rows"] == 2
+
+
+async def test_a_gap_counts_in_its_category_and_the_rest_of_both_rows_is_excluded(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    await make_budget_period(session, period="2026-05")
+    fees = await make_category(session, name="Fees")
+    account = await make_account(session)
+    other = await make_account(session)
+    sent = await make_transaction(session, account, booked_on=MAY, amount_cents=-50_000)
+    received = await make_transaction(session, other, booked_on=MAY, amount_cents=49_850)
+
+    response = await client.post(
+        "/transfer-matches",
+        json={"source_id": sent.id, "destination_id": received.id, "gap_category_id": fees.id},
+        headers=AUTH,
+    )
+    assert response.status_code == 201
+    body = await _status(client)
+
+    assert [(e["name"], e["spent_cents"]) for e in body["envelopes"]] == [("Fees", 150)]
+    assert body["uncategorized"] == {"count": 0, "inflow_cents": 0, "outflow_cents": 0}
+    assert body["excluded_transfer_rows"] == 2
+
+
+async def test_splits_of_a_matched_row_cannot_be_written(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    food = await make_category(session)
+    sent = await make_transaction(session, booked_on=MAY, amount_cents=-500)
+    received = await make_transaction(session, booked_on=MAY, amount_cents=500)
+    match = await make_transfer_match(session, sent, received)
+    [split] = (await client.get(f"/transactions/{sent.id}/splits", headers=AUTH)).json()["splits"]
+    base = f"/transactions/{sent.id}/splits"
+
+    carve = await client.post(
+        base, json={"category_id": food.id, "amount_cents": -100}, headers=AUTH
+    )
+    edit = await client.patch(f"{base}/{split['id']}", json={"category_id": food.id}, headers=AUTH)
+    delete = await client.delete(f"{base}/{split['id']}", headers=AUTH)
+
+    assert [r.status_code for r in (carve, edit, delete)] == [409, 409, 409]
+    assert "transfer match" in carve.json()["detail"]
+    shown = (await client.get(base, headers=AUTH)).json()
+    assert shown["transfer_match_id"] == match.id
