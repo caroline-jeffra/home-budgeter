@@ -1,8 +1,9 @@
 """Tests for the balance chain and where it breaks."""
 
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import ANY
 
+import pytest
 from httpx import AsyncClient, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.continuity import (
     ChainBreak,
     ContinuityReport,
+    _merge_shared_days,
     chain_breaks,
     classify,
     overlap_window,
@@ -223,3 +225,225 @@ async def test_reconciliation_of_a_continuous_account(
     response = await client.get(f"/accounts/{account.id}/reconciliation", headers=AUTH)
 
     assert response.json() == {"account_id": account.id, "continuous": True, "gaps": []}
+
+
+# --- shared days: the chain follows the balances ---------------------------------------------
+
+DAY = date(2026, 3, 10)
+
+
+async def _row(
+    session: AsyncSession,
+    account: Account,
+    batch: ImportBatch,
+    line_no: int | None,
+    before: int,
+    after: int,
+    day: date = DAY,
+) -> int:
+    transaction = await make_transaction(
+        session,
+        account,
+        booked_on=day,
+        amount_cents=after - before,
+        balance_before_cents=before,
+        balance_after_cents=after,
+        import_batch_id=batch.id,
+        line_no=line_no,
+    )
+    return transaction.id
+
+
+async def _two_batches(session: AsyncSession) -> tuple[Account, ImportBatch, ImportBatch]:
+    account = await make_account(session, bank_name="abn_amro")
+    return (
+        account,
+        await make_import_batch(session, account),
+        await make_import_batch(session, account),
+    )
+
+
+async def test_fill_rows_before_the_stored_rows_of_a_day_give_no_break(
+    session: AsyncSession,
+) -> None:
+    account, stored, fill = await _two_batches(session)
+    await _row(session, account, stored, 2, 300, 400)
+    await _row(session, account, stored, 3, 400, 500)
+    await _row(session, account, fill, 2, 100, 200)
+    await _row(session, account, fill, 3, 200, 300)
+
+    assert await chain_breaks(session, account.id) == []
+
+
+async def test_fill_rows_between_and_after_the_stored_rows_give_no_break(
+    session: AsyncSession,
+) -> None:
+    account, stored, fill = await _two_batches(session)
+    await _row(session, account, stored, 2, 100, 200)
+    await _row(session, account, stored, 3, 400, 500)
+    await _row(session, account, fill, 2, 200, 300)
+    await _row(session, account, fill, 3, 300, 400)
+    await _row(session, account, fill, 4, 500, 600)
+
+    assert await chain_breaks(session, account.id) == []
+
+
+async def test_a_missing_row_is_one_break_on_the_true_row(session: AsyncSession) -> None:
+    account, stored, fill = await _two_batches(session)
+    await _row(session, account, stored, 2, 100, 200)
+    stored_late = await _row(session, account, stored, 3, 400, 500)
+    # The fill holds rows 200->300 and 300->350; the 350->400 row is still missing.
+    await _row(session, account, fill, 2, 200, 300)
+    await _row(session, account, fill, 3, 300, 350)
+
+    assert await chain_breaks(session, account.id) == [
+        ChainBreak(stored_late, DAY, stored.id, 350, 400)
+    ]
+
+
+async def test_a_balance_repeated_within_the_day_is_no_false_break(session: AsyncSession) -> None:
+    account, stored, fill = await _two_batches(session)
+    await _row(session, account, stored, 2, 100, 50)
+    await _row(session, account, stored, 3, 50, 100)  # a refund back to the earlier balance
+    await _row(session, account, stored, 4, 100, 60)
+    await _row(session, account, fill, 2, 60, 70)
+
+    assert await chain_breaks(session, account.id) == []
+
+
+async def test_equal_cost_orders_take_the_lowest_batch_first(session: AsyncSession) -> None:
+    account, stored, fill = await _two_batches(session)
+    await _row(session, account, stored, 2, 100, 200)
+    incoming = await _row(session, account, fill, 2, 100, 250)
+
+    # Either order costs one break; the stored batch goes first, so the incoming row is blamed.
+    assert await chain_breaks(session, account.id) == [ChainBreak(incoming, DAY, fill.id, 200, 100)]
+
+
+async def test_a_third_batch_keeps_a_stored_gap_on_the_same_row(session: AsyncSession) -> None:
+    account, first, second = await _two_batches(session)
+    third = await make_import_batch(session, account)
+    await _row(session, account, first, 2, 100, 200)
+    gapped = await _row(session, account, first, 3, 300, 400)
+    await _row(session, account, second, 2, 400, 450)
+    before = await chain_breaks(session, account.id)
+    await _row(session, account, third, 2, 450, 500)
+
+    after = await chain_breaks(session, account.id)
+    assert [b.transaction_id for b in before] == [gapped]
+    assert [b.transaction_id for b in after] == [gapped]
+
+
+async def test_the_cap_falls_back_to_the_batch_order(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr("app.continuity.MAX_MERGE_STATES", 1)
+    # The migration tests' fileConfig leaves existing loggers disabled.
+    monkeypatch.setattr("app.continuity.logger.disabled", False)
+    account, stored, fill = await _two_batches(session)
+    await _row(session, account, stored, 2, 300, 400)
+    fill_row = await _row(session, account, fill, 2, 100, 200)
+
+    with caplog.at_level("WARNING"):
+        breaks = await chain_breaks(session, account.id)
+
+    # The (batch, line_no) order puts the fill row after the stored one: one break, as today.
+    assert breaks == [ChainBreak(fill_row, DAY, fill.id, 400, 100)]
+    [record] = [r for r in caplog.records if r.name == "app.continuity"]
+    assert "past the merge budget" in record.getMessage()
+    # The account, the count of days and the first day: never a row's balance.
+    assert record.args == (account.id, 1, DAY)
+
+
+async def test_the_merge_budget_covers_the_whole_call_not_each_day(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # One row from each of two batches: (1 + 1) * (1 + 1) positions times 2 lanes = 8 states.
+    monkeypatch.setattr("app.continuity.MAX_MERGE_STATES", 8)
+    monkeypatch.setattr("app.continuity.logger.disabled", False)
+    account, stored, fill = await _two_batches(session)
+    later = DAY + timedelta(days=1)
+    await _row(session, account, stored, 2, 300, 400)
+    await _row(session, account, fill, 2, 100, 200)
+    await _row(session, account, stored, 3, 300, 400, day=later)
+    await _row(session, account, fill, 3, 100, 300, day=later)
+
+    with caplog.at_level("WARNING"):
+        await chain_breaks(session, account.id)
+
+    [record] = [r for r in caplog.records if r.name == "app.continuity"]
+    assert record.args == (account.id, 1, later)
+
+
+async def test_a_shared_day_with_a_null_line_no_does_not_raise(session: AsyncSession) -> None:
+    account, stored, fill = await _two_batches(session)
+    await _row(session, account, stored, None, 100, 200)
+    await _row(session, account, fill, 2, 200, 300)
+
+    assert await chain_breaks(session, account.id) == []
+
+
+async def test_the_day_after_a_shared_day_is_checked_against_the_merged_close(
+    session: AsyncSession,
+) -> None:
+    account, stored, fill = await _two_batches(session)
+    await _row(session, account, stored, 2, 300, 400)
+    await _row(session, account, fill, 2, 100, 300)
+    await _row(session, account, stored, 3, 400, 450, day=date(2026, 3, 11))
+
+    assert await chain_breaks(session, account.id) == []
+
+
+async def test_a_real_break_after_a_shared_day_is_reported_on_the_next_row(
+    session: AsyncSession,
+) -> None:
+    account, stored, fill = await _two_batches(session)
+    await _row(session, account, stored, 2, 300, 400)
+    await _row(session, account, fill, 2, 100, 300)
+    after = await _row(session, account, stored, 3, 999, 1000, day=date(2026, 3, 11))
+
+    assert await chain_breaks(session, account.id) == [
+        ChainBreak(after, date(2026, 3, 11), stored.id, 400, 999)
+    ]
+
+
+async def test_consecutive_shared_days_merge_in_order(session: AsyncSession) -> None:
+    account, stored, fill = await _two_batches(session)
+    next_day = date(2026, 3, 11)
+    await _row(session, account, stored, 2, 300, 400)
+    await _row(session, account, fill, 2, 100, 300)
+    await _row(session, account, stored, 3, 500, 600, day=next_day)
+    await _row(session, account, fill, 3, 400, 500, day=next_day)
+
+    assert await chain_breaks(session, account.id) == []
+
+
+async def test_a_single_batch_day_is_unchanged(session: AsyncSession) -> None:
+    account, stored, _ = await _two_batches(session)
+    row = await _row(session, account, stored, 2, 100, 200)
+    later = await _row(session, account, stored, 3, 250, 300)
+
+    assert await chain_breaks(session, account.id) == [ChainBreak(later, DAY, stored.id, 200, 250)]
+    assert row
+
+
+async def test_a_shared_day_voided_mid_call_is_skipped_not_a_500(session: AsyncSession) -> None:
+    account, stored, _ = await _two_batches(session)
+    kept = await _row(session, account, stored, 2, 100, 200)
+
+    # The day was found shared, then a concurrent void removed its rows.
+    breaks = await _merge_shared_days(session, account.id, [], [DAY - timedelta(days=1)])
+
+    assert breaks == []
+    assert kept
+
+
+async def test_rows_tied_on_batch_and_line_no_order_by_id(session: AsyncSession) -> None:
+    account, stored, fill = await _two_batches(session)
+    await _row(session, account, stored, None, 100, 200)
+    second = await _row(session, account, stored, None, 300, 400)
+    await _row(session, account, fill, 2, 900, 950)
+
+    breaks = await chain_breaks(session, account.id)
+
+    assert [b.transaction_id for b in breaks][:1] == [second]

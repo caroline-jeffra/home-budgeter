@@ -87,6 +87,69 @@ def test_parse_rejects_a_broken_balance() -> None:
         list(parse([HEADER, broken], ABN_AMRO))
 
 
+def _parse_error(line: str) -> ValueError:
+    with pytest.raises(ValueError) as caught:
+        list(parse([HEADER, line], ABN_AMRO))
+    return caught.value
+
+
+@pytest.mark.parametrize(
+    ("replaced", "column"),
+    [("-6.55", "amount"), ("197.15", "balance_before"), ("190.60", "balance_after")],
+)
+def test_a_bad_amount_names_its_column_and_nothing_else_of_the_row(
+    replaced: str, column: str
+) -> None:
+    line = BEA_LINE.replace(replaced, replaced[:-1] + "x")
+    error = _parse_error(line)
+    message = str(error)
+    assert message.startswith(f"line 2, {column}: ")
+    assert message.endswith("characters, not an amount>")  # the 'x' breaks the amount shape
+    assert "Google" not in message
+    assert "BCK" not in message
+
+
+def test_a_bad_amount_is_described_by_its_length() -> None:
+    assert str(_parse_error("12345678,EUR,20260807,20260807,1.00,2.00,x,desc")).startswith(
+        "line 2, amount: <1 characters, not an amount>"
+    )
+
+
+def test_an_impossible_date_is_never_quoted() -> None:
+    line = BEA_LINE.replace("20260807,20260807", "20261340,20260807")
+    message = str(_parse_error(line))
+    assert message == "line 2, booked_on: <8 characters, not a date>"
+    assert "Google" not in message
+
+
+def test_a_non_date_is_described_by_its_length() -> None:
+    line = BEA_LINE.replace("20260807,20260807", "not-a-date-at-all,20260807")
+    message = str(_parse_error(line))
+    assert message == "line 2, booked_on: <17 characters, not a date>"
+
+
+def test_a_shifted_row_leaks_neither_the_description_nor_the_iban() -> None:
+    """An unquoted comma shifts the columns, so description text lands in the amount column."""
+    line = (
+        "12345678,EUR,20260807,20260807,197.15,190.60,"
+        "SEPA Overboeking IBAN NL12ABNA1234567890 NAME Jansen,-6.55,PAS410"
+    )
+    error = _parse_error(line)
+    message = str(error)
+    assert message.startswith("line 2, amount: ")
+    for secret in ("NL12ABNA", "Jansen", "1234567890", "Overboeking"):
+        assert secret not in message
+    assert error.__cause__ is None
+    assert error.__context__ is None
+
+
+def test_a_csv_error_becomes_a_parse_error() -> None:
+    huge = "x" * 200_000
+    with pytest.raises(ValueError, match=r"^line 2: the file is not valid CSV$") as caught:
+        list(parse([HEADER, f"12345678,EUR,{huge}"], ABN_AMRO))
+    assert caught.value.__context__ is None
+
+
 def test_parse_rejects_a_short_row() -> None:
     with pytest.raises(ValueError, match="line 2"):
         list(parse([HEADER, "12345678,EUR,20260807"], ABN_AMRO))

@@ -162,6 +162,73 @@ def open_text(raw: bytes, profile: ImportProfile) -> io.TextIOWrapper:
     return io.TextIOWrapper(io.BytesIO(raw), encoding=encoding, newline="")
 
 
+def _bad_value(raw: str, kind: str, shape: re.Pattern[str], reason: str) -> str:
+    """Describe an unreadable field without echoing it unless it looks like a plain `kind`."""
+    value = raw.strip()
+    if len(value) <= 16 and shape.fullmatch(value):
+        return f"{value!r} {reason}"
+    return f"<{len(raw)} characters, not {kind}>"
+
+
+def _read_row(
+    fields: list[str], lineno: int, profile: ImportProfile
+) -> tuple[ParsedRow | None, str | None]:
+    """Parse one split line; on failure return no row and `<column>: <message>`.
+
+    The message is built from the column name and the profile's format, never from the parser's own
+    text, which quotes the raw value."""
+    column = "booked_on"
+    try:
+        booked_on = profile.parse_date(fields[profile.booked_on])
+        column = "amount"
+        amount = parse_cents(fields[profile.amount], profile)
+        column = "balance_after"
+        balance_after = (
+            None
+            if profile.balance_after is None
+            else parse_cents(fields[profile.balance_after], profile)
+        )
+        column = "balance_before"
+        balance_before = (
+            None
+            if profile.balance_before is None
+            else parse_cents(fields[profile.balance_before], profile)
+        )
+    except (ValueError, InvalidOperation):
+        if column == "booked_on":
+            # Never quoted: an 8-digit account or KvK number shifted into this column looks
+            # like a date.
+            message = f"<{len(fields[profile.booked_on])} characters, not a date>"
+        else:
+            index = {
+                "amount": profile.amount,
+                "balance_after": profile.balance_after,
+                "balance_before": profile.balance_before,
+            }[column]
+            assert index is not None
+            message = _bad_value(
+                fields[index],
+                "an amount",
+                profile.amount_pattern,
+                f"is not an amount in {profile.name}'s format",
+            )
+        return None, f"{column}: {message}"
+    description = fields[profile.description]
+    return (
+        ParsedRow(
+            booked_on=booked_on,
+            amount_cents=amount,
+            balance_after_cents=balance_after,
+            description=description,
+            raw_description=description,
+            balance_before_cents=balance_before,
+            line_no=lineno,
+            card_identifier=find_card(description, profile),
+        ),
+        None,
+    )
+
+
 def parse(lines: Iterable[str], profile: ImportProfile) -> Iterator[ParsedRow]:
     """Parse export lines into rows according to `profile`."""
     reader = csv.reader(lines, delimiter=profile.delimiter)
@@ -173,7 +240,20 @@ def parse(lines: Iterable[str], profile: ImportProfile) -> Iterator[ParsedRow]:
         indices.append(profile.balance_after)
     required = max(indices) + 1
 
-    for lineno, fields in enumerate(reader, start=1):
+    lineno = 0
+    while True:
+        lineno += 1
+        try:
+            fields = next(reader)
+        except StopIteration:
+            return
+        except csv.Error:
+            # Raised here, outside the handler, so the driver's text never travels with it.
+            failed = True
+        else:
+            failed = False
+        if failed:
+            raise ValueError(f"line {lineno}: the file is not valid CSV")
         if lineno == 1 and profile.has_header:
             continue
         if not fields:
@@ -182,27 +262,10 @@ def parse(lines: Iterable[str], profile: ImportProfile) -> Iterator[ParsedRow]:
             raise ValueError(
                 f"line {lineno}: expected at least {required} columns, got {len(fields)}"
             )
-        try:
-            row = ParsedRow(
-                booked_on=profile.parse_date(fields[profile.booked_on]),
-                amount_cents=parse_cents(fields[profile.amount], profile),
-                balance_after_cents=(
-                    None
-                    if profile.balance_after is None
-                    else parse_cents(fields[profile.balance_after], profile)
-                ),
-                description=fields[profile.description],
-                raw_description=fields[profile.description],
-                balance_before_cents=(
-                    None
-                    if profile.balance_before is None
-                    else parse_cents(fields[profile.balance_before], profile)
-                ),
-                line_no=lineno,
-                card_identifier=find_card(fields[profile.description], profile),
-            )
-        except (ValueError, InvalidOperation) as exc:
-            raise ValueError(f"line {lineno}: {exc!r} in {fields!r}") from exc
+        row, bad_column = _read_row(fields, lineno, profile)
+        if row is None:
+            assert bad_column is not None
+            raise ValueError(f"line {lineno}, {bad_column}")
         if (
             row.balance_before_cents is not None
             and row.balance_after_cents is not None
