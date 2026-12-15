@@ -4,10 +4,31 @@
 lines into a `Statement` whose rows feed `import_parsed`."""
 
 import re
+from dataclasses import dataclass
+from datetime import date
 
 import pypdfium2 as pdfium
 
+from app.ingest import ParsedRow
+
 _NEWLINE = re.compile(r"\r\n|\r|\n")
+
+
+@dataclass(frozen=True, slots=True)
+class Statement:
+    """One parsed statement. Balances are signed from the account's view: owed is negative."""
+
+    statement_date: date
+    volgnummer: int
+    cards: tuple[str, ...]
+    """The last four digits of each card section, in statement order."""
+    previous_balance_cents: int
+    payments_cents: int
+    spending_cents: int
+    new_balance_cents: int
+    carried_cents: int
+    """The sum of the `VORIG SALDO` rows, which count toward `payments_cents`."""
+    rows: tuple[ParsedRow, ...]
 
 
 def extract_lines(pdf: bytes) -> list[str]:
