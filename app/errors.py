@@ -5,6 +5,7 @@ import logging
 from collections.abc import Mapping
 from datetime import date
 from http import HTTPStatus
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -118,7 +119,12 @@ ErrorDetails = list[ValidationIssue] | BalanceConflictDetails | AllocationImbala
 
 
 class ErrorBody(BaseModel):
-    """The error: a code to branch on, a message for a person, and typed details."""
+    """The error: a code to branch on, a message for a person, and typed details.
+
+    `details` is always present. By `code`: `invalid_request`, `invalid_cursor`,
+    `already_exists` and `unknown_reference` carry a list of `ValidationIssue`;
+    `balance_conflict` carries `BalanceConflictDetails`; `allocation_imbalance` carries
+    `AllocationImbalanceDetails`; every other code carries null."""
 
     code: ErrorCode
     message: str
@@ -187,6 +193,46 @@ def unknown_reference(message: str, field: str) -> ApiError:
 def constraint_of(exc: IntegrityError) -> str:
     """The name of the constraint a database error violated, or an empty string."""
     return str(getattr(getattr(exc.orig, "diag", None), "constraint_name", None) or "")
+
+
+COMPATIBILITY_RULE = (
+    "`ErrorCode` is append-only within `/v1`: new codes and new fields do not break clients. "
+    "A client treats an unknown code as the generic code for its status, and never parses "
+    "`message`. Removals and renames need `/v2`."
+)
+
+_DESCRIPTIONS = {
+    400: "The request is malformed.",
+    404: "The entity does not exist.",
+    409: "The request clashes with stored state, or another request holds the data (`locked`).",
+    413: "The upload is too large.",
+    422: "The request is invalid or cannot be carried out as asked.",
+}
+_LOCKED = "Another request holds the data; retrying soon is right (`locked`)."
+
+
+def errors(
+    *statuses: int,
+    descriptions: Mapping[int, str] | None = None,
+    write: bool = False,
+    takes_input: bool = True,
+) -> dict[int | str, dict[str, Any]]:
+    """The `responses=` of a route: each status is documented as an `ErrorResponse`.
+
+    422 is declared only when the route takes input (a body, a path or a query parameter),
+    and a writing route always declares the lock-timeout 409. The 401 every route has is
+    declared once, on the `/v1` router."""
+    wanted = {status for status in statuses if status != 422 or takes_input}
+    if write:
+        wanted.add(409)
+    described = {**_DESCRIPTIONS, **(descriptions or {})}
+    responses: dict[int | str, dict[str, Any]] = {}
+    for status in sorted(wanted):
+        description = described.get(status, "An error.")
+        if write and status == 409 and not (descriptions and 409 in descriptions):
+            description = f"{_DESCRIPTIONS[409]} {_LOCKED}"
+        responses[status] = {"model": ErrorResponse, "description": description}
+    return responses
 
 
 def error_response(

@@ -17,6 +17,7 @@ from fastapi import (
 )
 from fastapi.requests import Request
 from fastapi.responses import JSONResponse, Response
+from fastapi.routing import APIRoute
 from sqlalchemy import CursorResult, func, or_, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,12 +41,15 @@ from app.categories import read_for_use, require_active
 from app.continuity import chain_breaks
 from app.db import get_session
 from app.errors import (
+    COMPATIBILITY_RULE,
     ApiError,
     BalanceConflictDetails,
     ErrorCode,
+    ErrorResponse,
     already_exists,
     conflict,
     constraint_of,
+    errors,
     install_handlers,
     invalid,
     not_found,
@@ -141,10 +145,29 @@ from app.splits import (
     take_from_remainder,
 )
 
-app = FastAPI(title="Home Budgeter")
+
+def _operation_id(route: APIRoute) -> str:
+    """An operation's id is its endpoint function's name, which the generated client names."""
+    return route.endpoint.__name__
+
+
+app = FastAPI(
+    title="Home Budgeter",
+    description=f"Every non-2xx response is an `ErrorResponse`. {COMPATIBILITY_RULE}",
+    generate_unique_id_function=_operation_id,
+)
 install_handlers(app)
 
-v1 = APIRouter(prefix="/v1", dependencies=[Depends(require_auth)])
+v1 = APIRouter(
+    prefix="/v1",
+    dependencies=[Depends(require_auth)],
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {
+            "model": ErrorResponse,
+            "description": "The bearer token is missing or wrong (`unauthorized`).",
+        }
+    },
+)
 accounts_router = APIRouter(tags=["accounts"])
 imports_router = APIRouter(tags=["imports"])
 categories_router = APIRouter(tags=["categories"])
@@ -175,7 +198,9 @@ async def health_check(session: Annotated[AsyncSession, Depends(get_session)]) -
     return {"status": "ok"}
 
 
-@accounts_router.post("/accounts", response_model=AccountRead, status_code=201)
+@accounts_router.post(
+    "/accounts", response_model=AccountRead, status_code=201, responses=errors(409, 422, write=True)
+)
 async def create_account(payload: AccountCreate, session: Session) -> Account:
     """Creates an account with unique name and unique IBAN. Duplicates are a 409."""
     account = Account(**payload.model_dump())
@@ -191,7 +216,9 @@ async def create_account(payload: AccountCreate, session: Session) -> Account:
     return account
 
 
-@accounts_router.get("/accounts", response_model=list[AccountRead])
+@accounts_router.get(
+    "/accounts", response_model=list[AccountRead], responses=errors(takes_input=False)
+)
 async def list_accounts(session: Session) -> Sequence[Account]:
     """Lists all accounts, oldest first."""
     result = await session.scalars(select(Account).order_by(Account.id))
@@ -244,7 +271,10 @@ def _rejected(exc: ImportRejected) -> ApiError:
     "/accounts/{account_id}/imports",
     response_model=ImportResult,
     status_code=status.HTTP_200_OK,
-    responses={status.HTTP_202_ACCEPTED: IMPORT_ACCEPTED},
+    responses={
+        status.HTTP_202_ACCEPTED: IMPORT_ACCEPTED,
+        **errors(404, 409, 413, 422, write=True),
+    },
 )
 async def import_transactions(
     request: Request,
@@ -294,7 +324,9 @@ async def import_transactions(
     )
 
 
-@imports_router.get("/import-jobs/{job_id}", response_model=ImportJobRead)
+@imports_router.get(
+    "/import-jobs/{job_id}", response_model=ImportJobRead, responses=errors(404, 422)
+)
 async def read_import_job(job_id: IdPath, session: Session) -> ImportJob:
     """Reads one import job: its status, and its result or error once it has finished."""
     job = await session.get(ImportJob, job_id)
@@ -303,7 +335,7 @@ async def read_import_job(job_id: IdPath, session: Session) -> ImportJob:
     return job
 
 
-@imports_router.get("/import-jobs", response_model=ImportJobPage)
+@imports_router.get("/import-jobs", response_model=ImportJobPage, responses=errors(422))
 async def list_import_jobs(
     session: Session,
     job_status: Annotated[ImportJobStatus | None, Query(alias="status")] = None,
@@ -330,7 +362,11 @@ async def list_import_jobs(
     }
 
 
-@accounts_router.get("/accounts/{account_id}/reconciliation", response_model=ReconciliationRead)
+@accounts_router.get(
+    "/accounts/{account_id}/reconciliation",
+    response_model=ReconciliationRead,
+    responses=errors(404, 422),
+)
 async def reconcile_account(account_id: IdPath, session: Session) -> ReconciliationRead:
     """Every gap in an account's balance chain; conflicts are never stored."""
     if await session.get(Account, account_id) is None:
@@ -339,7 +375,12 @@ async def reconcile_account(account_id: IdPath, session: Session) -> Reconciliat
     return ReconciliationRead(account_id=account_id, continuous=not gaps, gaps=gaps)
 
 
-@categories_router.post("/categories", response_model=CategoryRead, status_code=201)
+@categories_router.post(
+    "/categories",
+    response_model=CategoryRead,
+    status_code=201,
+    responses=errors(409, 422, write=True),
+)
 async def create_category(payload: CategoryCreate, session: Session) -> Category:
     """Creates a category. The name is unique; a duplicate is a 409."""
     category = Category(**payload.model_dump())
@@ -353,7 +394,11 @@ async def create_category(payload: CategoryCreate, session: Session) -> Category
     return category
 
 
-@categories_router.patch("/categories/{category_id}", response_model=CategoryRead)
+@categories_router.patch(
+    "/categories/{category_id}",
+    response_model=CategoryRead,
+    responses=errors(404, 409, 422, write=True),
+)
 async def update_category(
     category_id: IdPath, payload: CategoryUpdate, session: Session
 ) -> Category:
@@ -398,6 +443,7 @@ async def update_category(
     responses={
         status.HTTP_204_NO_CONTENT: {"description": "Nothing pointed at it; deleted"},
         status.HTTP_200_OK: {"model": CategoryRead, "description": "In use; deactivated"},
+        **errors(404, 409, 422, write=True),
     },
 )
 async def delete_category(category_id: IdPath, session: Session) -> Response:
@@ -445,7 +491,7 @@ async def delete_category(category_id: IdPath, session: Session) -> Response:
     return JSONResponse(content=CategoryRead.model_validate(category).model_dump(mode="json"))
 
 
-@categories_router.get("/categories", response_model=list[CategoryRead])
+@categories_router.get("/categories", response_model=list[CategoryRead], responses=errors(422))
 async def list_categories(session: Session, include_archived: bool = False) -> Sequence[Category]:
     """Lists active categories alphabetically; `include_archived` adds the deactivated ones."""
     query = select(Category).order_by(Category.name)
@@ -468,7 +514,12 @@ def _rule_read(rule: CategoryRule, *, active: bool) -> CategoryRuleRead:
     )
 
 
-@rules_router.post("/category-rules", response_model=CategoryRuleRead, status_code=201)
+@rules_router.post(
+    "/category-rules",
+    response_model=CategoryRuleRead,
+    status_code=201,
+    responses=errors(404, 409, 422, write=True),
+)
 async def create_category_rule(payload: CategoryRuleCreate, session: Session) -> CategoryRuleRead:
     """Creates a rule on the normalized form of `match_token`; a duplicate is a 409."""
     token = normalize_text(payload.match_token)
@@ -496,7 +547,9 @@ async def create_category_rule(payload: CategoryRuleCreate, session: Session) ->
     return _rule_read(rule, active=True)
 
 
-@rules_router.get("/category-rules", response_model=list[CategoryRuleRead])
+@rules_router.get(
+    "/category-rules", response_model=list[CategoryRuleRead], responses=errors(takes_input=False)
+)
 async def list_category_rules(session: Session) -> list[CategoryRuleRead]:
     """Lists all rules in the order they are tried, strongest first.
 
@@ -515,7 +568,11 @@ async def list_category_rules(session: Session) -> list[CategoryRuleRead]:
     ]
 
 
-@rules_router.delete("/category-rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
+@rules_router.delete(
+    "/category-rules/{rule_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=errors(404, 422, write=True),
+)
 async def delete_category_rule(rule_id: IdPath, session: Session) -> Response:
     """Deletes a rule. Transactions it already categorized keep their category."""
     rule = await session.get(CategoryRule, rule_id)
@@ -526,7 +583,11 @@ async def delete_category_rule(rule_id: IdPath, session: Session) -> Response:
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@rules_router.post("/category-rules/apply", response_model=RulesApplied)
+@rules_router.post(
+    "/category-rules/apply",
+    response_model=RulesApplied,
+    responses=errors(write=True, takes_input=False),
+)
 async def apply_category_rules(session: Session) -> RulesApplied:
     """Runs every rule over the uncategorized transactions."""
     categorized = await apply_rules(session)
@@ -534,7 +595,12 @@ async def apply_category_rules(session: Session) -> RulesApplied:
     return RulesApplied(categorized=categorized)
 
 
-@household_router.post("/household-members", response_model=HouseholdMemberRead, status_code=201)
+@household_router.post(
+    "/household-members",
+    response_model=HouseholdMemberRead,
+    status_code=201,
+    responses=errors(409, 422, write=True),
+)
 async def create_household_member(
     payload: HouseholdMemberCreate, session: Session
 ) -> HouseholdMember:
@@ -550,14 +616,23 @@ async def create_household_member(
     return member
 
 
-@household_router.get("/household-members", response_model=list[HouseholdMemberRead])
+@household_router.get(
+    "/household-members",
+    response_model=list[HouseholdMemberRead],
+    responses=errors(takes_input=False),
+)
 async def list_household_members(session: Session) -> Sequence[HouseholdMember]:
     """Lists all household members, alphabetically."""
     result = await session.scalars(select(HouseholdMember).order_by(HouseholdMember.name))
     return result.all()
 
 
-@cards_router.post("/accounts/{account_id}/cards", response_model=CardCreated, status_code=201)
+@cards_router.post(
+    "/accounts/{account_id}/cards",
+    response_model=CardCreated,
+    status_code=201,
+    responses=errors(404, 409, 422, write=True),
+)
 async def create_card(account_id: IdPath, payload: CardCreate, session: Session) -> CardCreated:
     """Adds a card to an account and links the rows already imported with its identifier."""
     if await session.get(Account, account_id) is None:
@@ -594,7 +669,9 @@ async def create_card(account_id: IdPath, payload: CardCreate, session: Session)
     return created
 
 
-@cards_router.get("/accounts/{account_id}/cards", response_model=list[CardRead])
+@cards_router.get(
+    "/accounts/{account_id}/cards", response_model=list[CardRead], responses=errors(404, 422)
+)
 async def list_cards(account_id: IdPath, session: Session) -> Sequence[Card]:
     """Lists an account's cards by identifier. An unknown account is a 404."""
     if await session.get(Account, account_id) is None:
@@ -605,15 +682,17 @@ async def list_cards(account_id: IdPath, session: Session) -> Sequence[Card]:
     return result.all()
 
 
-TRANSACTION_CREATE_ERRORS: dict[int | str, dict[str, Any]] = {
-    status.HTTP_409_CONFLICT: {
-        "description": "The transaction already exists, the category is deactivated, or "
-        "another request holds the row"
+TRANSACTION_CREATE_ERRORS = errors(
+    409,
+    422,
+    descriptions={
+        409: "The transaction already exists, the category is deactivated, or another request "
+        "holds the row (`locked`)",
+        422: "Invalid body, an unknown account or category, or an Idempotency-Key already "
+        "used with another request",
     },
-    status.HTTP_422_UNPROCESSABLE_CONTENT: {
-        "description": "Invalid body, or an Idempotency-Key already used with another request"
-    },
-}
+    write=True,
+)
 
 
 @transactions_router.post(
@@ -695,7 +774,9 @@ async def create_transaction(
 
 
 @transactions_router.patch(
-    "/transactions/{transaction_id}/category", response_model=TransactionCategorized
+    "/transactions/{transaction_id}/category",
+    response_model=TransactionCategorized,
+    responses=errors(404, 409, 422, write=True),
 )
 async def categorize_transaction(
     transaction_id: IdPath, payload: TransactionCategorize, session: Session
@@ -750,7 +831,11 @@ async def categorize_transaction(
     )
 
 
-@transactions_router.post("/transactions/categorize", response_model=BulkCategorized)
+@transactions_router.post(
+    "/transactions/categorize",
+    response_model=BulkCategorized,
+    responses=errors(404, 409, 422, write=True),
+)
 async def categorize_transactions(payload: BulkCategorize, session: Session) -> BulkCategorized:
     """Sets or clears one category on many transactions, all or nothing.
 
@@ -839,22 +924,24 @@ async def categorize_transactions(payload: BulkCategorize, session: Session) -> 
     )
 
 
-SPLIT_ERRORS: dict[int | str, dict[str, Any]] = {
-    status.HTTP_404_NOT_FOUND: {"description": "Unknown transaction, split or category"},
-    status.HTTP_409_CONFLICT: {
-        "description": "Deactivated category, a transfer match owns the splits, or the "
-        "split cannot be deleted"
+SPLIT_ERRORS = errors(
+    404,
+    409,
+    422,
+    descriptions={
+        404: "Unknown transaction, split or category",
+        409: "Deactivated category, a transfer match owns the splits, the split cannot be "
+        "deleted, or another request holds the row (`locked`)",
+        422: "Invalid body, zero or wrongly signed amount, or the remainder cannot cover it",
     },
-    status.HTTP_422_UNPROCESSABLE_CONTENT: {
-        "description": "Zero or wrongly signed amount, or the remainder cannot cover it"
-    },
-}
+    write=True,
+)
 
 
 @splits_router.get(
     "/transactions/{transaction_id}/splits",
     response_model=TransactionSplitsRead,
-    responses={status.HTTP_404_NOT_FOUND: SPLIT_ERRORS[status.HTTP_404_NOT_FOUND]},
+    responses=errors(404, 422, descriptions={404: "Unknown transaction"}),
 )
 async def get_splits(transaction_id: IdPath, session: Session) -> TransactionSplitsRead:
     """Reads a transaction with its splits; the one with no category is the remainder."""
@@ -990,16 +1077,19 @@ async def delete_split(
     return answer
 
 
-MATCH_ERRORS: dict[int | str, dict[str, Any]] = {
-    status.HTTP_404_NOT_FOUND: {"description": "Unknown transaction, match or gap category"},
-    status.HTTP_409_CONFLICT: {
-        "description": "A row is already matched or split, or the gap category is deactivated"
+MATCH_ERRORS = errors(
+    404,
+    409,
+    422,
+    descriptions={
+        404: "Unknown transaction, match or gap category",
+        409: "A row is already matched or split, the gap category is deactivated, or another "
+        "request holds the row (`locked`)",
+        422: "Invalid body, same account, wrong signs, or a gap category missing, needless or "
+        "of the transfer kind",
     },
-    status.HTTP_422_UNPROCESSABLE_CONTENT: {
-        "description": "Same account, wrong signs, or a gap category missing, needless or "
-        "of the transfer kind"
-    },
-}
+    write=True,
+)
 
 
 @transfers_router.post(
@@ -1032,7 +1122,7 @@ async def match_transfer(
     return answer
 
 
-@transfers_router.get("/transfer-matches", response_model=TransferMatchPage)
+@transfers_router.get("/transfer-matches", response_model=TransferMatchPage, responses=errors(422))
 async def list_transfer_matches(
     session: Session,
     transaction_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
@@ -1074,7 +1164,9 @@ async def list_transfer_matches(
     }
 
 
-@transfers_router.get("/transfer-matches/{match_id}", response_model=TransferMatchRead)
+@transfers_router.get(
+    "/transfer-matches/{match_id}", response_model=TransferMatchRead, responses=errors(404, 422)
+)
 async def read_transfer_match(match_id: IdPath, session: Session) -> TransferMatchRead:
     """Reads one transfer match with its two amounts and its gap."""
     match = await session.get(TransferMatch, match_id)
@@ -1087,7 +1179,7 @@ async def read_transfer_match(match_id: IdPath, session: Session) -> TransferMat
     "/transfer-matches/{match_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     response_model=None,
-    responses={status.HTTP_404_NOT_FOUND: MATCH_ERRORS[status.HTTP_404_NOT_FOUND]},
+    responses=errors(404, 422, write=True),
 )
 async def unmatch_transfer(match_id: IdPath, session: Session) -> Response:
     """Unmatches a transfer, removing its gap split and restoring both rows' single split."""
@@ -1096,7 +1188,7 @@ async def unmatch_transfer(match_id: IdPath, session: Session) -> Response:
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@transactions_router.get("/transactions", response_model=TransactionPage)
+@transactions_router.get("/transactions", response_model=TransactionPage, responses=errors(422))
 async def list_transactions(
     session: Session,
     account_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
@@ -1156,7 +1248,12 @@ async def list_transactions(
     }
 
 
-@budget_router.post("/budget-periods", response_model=BudgetPeriodDetail, status_code=201)
+@budget_router.post(
+    "/budget-periods",
+    response_model=BudgetPeriodDetail,
+    status_code=201,
+    responses=errors(409, 422, write=True),
+)
 async def create_budget_period(payload: BudgetPeriodCreate, session: Session) -> BudgetPeriodDetail:
     """Creates a planned budget period, pre-filled from the last month that had allocations.
 
@@ -1184,7 +1281,9 @@ async def create_budget_period(payload: BudgetPeriodCreate, session: Session) ->
     return detail
 
 
-@budget_router.get("/budget-periods", response_model=list[BudgetPeriodRead])
+@budget_router.get(
+    "/budget-periods", response_model=list[BudgetPeriodRead], responses=errors(takes_input=False)
+)
 async def list_budget_periods(session: Session) -> Sequence[BudgetPeriod]:
     """Lists every budget period, earliest month first."""
     result = await session.scalars(
@@ -1193,13 +1292,19 @@ async def list_budget_periods(session: Session) -> Sequence[BudgetPeriod]:
     return result.all()
 
 
-@budget_router.get("/budget-periods/{period}", response_model=BudgetPeriodDetail)
+@budget_router.get(
+    "/budget-periods/{period}", response_model=BudgetPeriodDetail, responses=errors(404, 422)
+)
 async def read_budget_period(period: PeriodPath, session: Session) -> BudgetPeriodDetail:
     """Reads a period with its allocations, their total and whether it balances."""
     return await read_period(session, await get_period(session, period))
 
 
-@budget_router.patch("/budget-periods/{period}", response_model=BudgetPeriodDetail)
+@budget_router.patch(
+    "/budget-periods/{period}",
+    response_model=BudgetPeriodDetail,
+    responses=errors(404, 409, 422, write=True),
+)
 async def update_budget_period(
     period: PeriodPath, payload: BudgetPeriodUpdate, session: Session
 ) -> BudgetPeriodDetail:
@@ -1214,7 +1319,11 @@ async def update_budget_period(
     return detail
 
 
-@budget_router.delete("/budget-periods/{period}", status_code=status.HTTP_204_NO_CONTENT)
+@budget_router.delete(
+    "/budget-periods/{period}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=errors(404, 409, 422, write=True),
+)
 async def delete_budget_period(period: PeriodPath, session: Session) -> Response:
     """Deletes a planned period and its allocations; an active or closed one is a 409."""
     found = await get_period(session, period, lock=True)
@@ -1229,7 +1338,9 @@ async def delete_budget_period(period: PeriodPath, session: Session) -> Response
 
 
 @budget_router.put(
-    "/budget-periods/{period}/allocations/{category_id}", response_model=AllocationRead
+    "/budget-periods/{period}/allocations/{category_id}",
+    response_model=AllocationRead,
+    responses=errors(404, 409, 422, write=True),
 )
 async def put_allocation(
     period: PeriodPath, category_id: IdPath, payload: AllocationSet, session: Session
@@ -1243,6 +1354,7 @@ async def put_allocation(
 @budget_router.delete(
     "/budget-periods/{period}/allocations/{category_id}",
     status_code=status.HTTP_204_NO_CONTENT,
+    responses=errors(404, 409, 422, write=True),
 )
 async def delete_allocation(period: PeriodPath, category_id: IdPath, session: Session) -> Response:
     """Removes a category's allocation while the period is planned or active."""
@@ -1251,7 +1363,11 @@ async def delete_allocation(period: PeriodPath, category_id: IdPath, session: Se
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@budget_router.post("/budget-periods/{period}/activate", response_model=BudgetPeriodActivated)
+@budget_router.post(
+    "/budget-periods/{period}/activate",
+    response_model=BudgetPeriodActivated,
+    responses=errors(404, 409, 422, write=True),
+)
 async def activate_budget_period(period: PeriodPath, session: Session) -> BudgetPeriodActivated:
     """Activates a balanced planned period and closes every earlier unclosed one."""
     activated = await activate_period(session, period)
@@ -1259,7 +1375,9 @@ async def activate_budget_period(period: PeriodPath, session: Session) -> Budget
     return activated
 
 
-@budget_router.get("/budget-periods/{period}/status", response_model=BudgetStatus)
+@budget_router.get(
+    "/budget-periods/{period}/status", response_model=BudgetStatus, responses=errors(404, 422)
+)
 async def read_budget_status(period: PeriodPath, session: Session) -> BudgetStatus:
     """Reports a month's envelopes, income, uncategorized rows and whether it balances."""
     return await period_status(session, period)

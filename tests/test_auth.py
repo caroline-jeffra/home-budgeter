@@ -5,6 +5,7 @@ from httpx import AsyncClient
 
 from app.auth import require_auth
 from app.config import settings
+from app.errors import ErrorResponse
 from app.main import app
 
 probe_router = APIRouter(dependencies=[Depends(require_auth)])
@@ -16,7 +17,9 @@ async def probe() -> dict[str, str]:
     return {"status": "protected"}
 
 
-app.include_router(probe_router, prefix="/v1")
+app.include_router(
+    probe_router, prefix="/v1", responses={401: {"model": ErrorResponse, "description": "no token"}}
+)
 
 
 async def test_missing_token_is_401(client: AsyncClient) -> None:

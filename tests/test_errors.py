@@ -87,7 +87,14 @@ async def validates(
     return None
 
 
-app.include_router(probes, prefix="/v1")
+app.include_router(
+    probes,
+    prefix="/v1",
+    responses={
+        code: {"model": ErrorResponse, "description": "a probe answer"}
+        for code in (404, 409, 418, 422, 599)
+    },
+)
 
 
 @pytest.fixture(autouse=True)
