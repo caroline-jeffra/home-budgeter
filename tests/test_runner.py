@@ -1,8 +1,10 @@
 """Tests for running one claimed import job and recording its outcome."""
 
 import hashlib
+import logging
 from functools import partial
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import ANY
 
 import pytest
@@ -515,3 +517,33 @@ async def test_a_stray_value_error_takes_the_retry_path_and_is_stored_as_interna
         "details": None,
     }
     assert await stored(session, account_id) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    ("error", "sqlstate"),
+    [
+        (DataError, "22021"),
+        (ProgrammingError, "42703"),
+    ],
+)
+async def test_a_database_error_is_logged_without_the_files_values(
+    session: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+    error: type[Exception],
+    sqlstate: str,
+) -> None:
+    logging.getLogger("app.runner").disabled = False
+    account = await make_account(session, bank_name="abn_amro")
+    account_id = account.id
+    orig = SimpleNamespace(sqlstate=sqlstate, args=("ALBERT HEIJN 1234",))
+    broken = error("INSERT INTO transactions", ROW_VALUES, cast(BaseException, orig))
+    importer = partial(import_csv, rows_importer=raising(broken))
+
+    with caplog.at_level(logging.DEBUG, logger="app.runner"):
+        await run_upload(session, account_id, csv_bytes(TWO_ROWS), importer=importer)
+
+    assert sqlstate in caplog.text
+    assert error.__name__ in caplog.text
+    assert "HEIJN" not in caplog.text
+    assert "4599" not in caplog.text
+    assert not any(record.exc_info for record in caplog.records)

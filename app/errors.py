@@ -8,11 +8,11 @@ from http import HTTPStatus
 from typing import Any
 
 from fastapi import FastAPI
-from fastapi.exceptions import RequestValidationError
+from fastapi.exceptions import RequestValidationError, ResponseValidationError
 from fastapi.requests import Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.db import LOCK_CONFLICT_DETAIL, RETRYABLE_LOCK_ERRORS
@@ -299,9 +299,26 @@ async def lock_timeout_handler(request: Request, exc: OperationalError) -> JSONR
     return error_response(409, ErrorCode.LOCKED, LOCK_CONFLICT_DETAIL)
 
 
+def log_unexpected(log: logging.Logger, message: str, exc: BaseException) -> None:
+    """Logs an unexpected exception without any value of the file or the request.
+
+    A database error carries its statement parameters and the driver's text, and a response
+    validation error carries the offending inputs, so each is logged by type and a safe
+    locator only (the SQLSTATE, or the error locations), without a traceback. Anything else
+    keeps its traceback."""
+    if isinstance(exc, DBAPIError):
+        sqlstate = getattr(exc.orig, "sqlstate", None)
+        log.error("%s: %s, sqlstate %s", message, type(exc).__name__, sqlstate)
+    elif isinstance(exc, ResponseValidationError):
+        locations = [".".join(str(part) for part in error["loc"]) for error in exc.errors()]
+        log.error("%s: %s at %s", message, type(exc).__name__, ", ".join(locations))
+    else:
+        log.error(message, exc_info=exc)
+
+
 async def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
     """Anything else is a logged 500 with a fixed message, never the exception's text."""
-    logger.error("unhandled exception on %s %s", request.method, request.url.path, exc_info=exc)
+    log_unexpected(logger, f"unhandled exception on {request.method} {request.url.path}", exc)
     return error_response(500, ErrorCode.INTERNAL, INTERNAL_MESSAGE)
 
 

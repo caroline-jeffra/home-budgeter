@@ -9,7 +9,7 @@ from sqlalchemy.exc import DataError, DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import LOCK_CONFLICT_DETAIL, RETRYABLE_LOCK_ERRORS
-from app.errors import INTERNAL_MESSAGE, ErrorCode
+from app.errors import INTERNAL_MESSAGE, ErrorCode, log_unexpected
 from app.importer import AccountBusy, ImportRejected, import_csv
 from app.jobs import (
     ClaimedJob,
@@ -55,7 +55,7 @@ def describe(exc: Exception) -> tuple[int, ErrorCode, str]:
             return 409, ErrorCode.LOCKED, LOCK_CONFLICT_DETAIL
         if sqlstate == STATEMENT_TIMEOUT:
             return 500, ErrorCode.INTERNAL, STATEMENT_TIMEOUT_DETAIL
-    logger.error("import job failed unexpectedly", exc_info=exc)
+    log_unexpected(logger, "import job failed unexpectedly", exc)
     return 500, ErrorCode.INTERNAL, INTERNAL_MESSAGE
 
 
@@ -105,7 +105,7 @@ async def run_claimed(
     except DataError as exc:
         # The database refused a value in the file itself; another attempt cannot help.
         await session.rollback()
-        logger.error("import job hit a value the database refused", exc_info=exc)
+        log_unexpected(logger, "import job hit a value the database refused", exc)
         failed = await fail_job(
             session, claimed, 422, ErrorCode.CSV_FORMAT, UNSTORABLE_VALUE_DETAIL
         )

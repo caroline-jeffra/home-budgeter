@@ -7,9 +7,10 @@ from typing import Annotated, cast
 
 import pytest
 from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi.exceptions import ResponseValidationError
 from httpx import ASGITransport, AsyncClient
 from pydantic import BaseModel, field_validator
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DataError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -71,6 +72,26 @@ async def raises_runtime_error() -> None:
 @probes.get("/_errors/operational")
 async def raises_operational_error() -> None:
     raise OperationalError("SELECT 1", {}, cast(BaseException, SimpleNamespace(sqlstate="57014")))
+
+
+@probes.get("/_errors/data")
+async def raises_data_error() -> None:
+    raise DataError(
+        "INSERT INTO transactions",
+        {"description": SECRET},
+        cast(BaseException, SimpleNamespace(sqlstate="22001", args=(SECRET,))),
+    )
+
+
+class Counted(BaseModel):
+    """A response model the probe below breaks."""
+
+    count: int
+
+
+@probes.get("/_errors/response", response_model=Counted)
+async def returns_a_bad_response() -> dict[str, str]:
+    return {"count": SECRET}
 
 
 @probes.get("/_errors/lock")
@@ -234,4 +255,32 @@ async def test_a_non_lock_database_error_is_a_logged_500_without_its_text(
 
     assert (response.status_code, error_of(response).code) == (500, "internal")
     assert "SELECT" not in response.text
-    assert any(record.exc_info for record in caplog.records)
+    assert "OperationalError" in caplog.text
+    assert "57014" in caplog.text
+    assert not any(record.exc_info for record in caplog.records)
+
+
+async def test_a_database_error_is_logged_by_type_and_sqlstate_only(
+    quiet_client: AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.DEBUG, logger="app.errors"):
+        response = await quiet_client.get("/_errors/data", headers=AUTH)
+
+    assert (response.status_code, error_of(response).code) == (500, "internal")
+    assert "DataError" in caplog.text
+    assert "22001" in caplog.text
+    assert SECRET not in caplog.text
+    assert not any(record.exc_info for record in caplog.records)
+
+
+async def test_a_response_validation_error_is_logged_by_type_and_location_only(
+    quiet_client: AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.DEBUG, logger="app.errors"):
+        response = await quiet_client.get("/_errors/response", headers=AUTH)
+
+    assert (response.status_code, error_of(response).code) == (500, "internal")
+    assert ResponseValidationError.__name__ in caplog.text
+    assert "response.count" in caplog.text
+    assert SECRET not in caplog.text
+    assert not any(record.exc_info for record in caplog.records)

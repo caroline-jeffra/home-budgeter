@@ -20,6 +20,8 @@ engine = create_async_engine(
     settings.database_url,
     connect_args={"options": CONNECTION_OPTIONS},
     pool_pre_ping=True,
+    # A file's values travel as statement parameters; keep them out of every error's text.
+    hide_parameters=True,
 )
 
 SessionLocal = async_sessionmaker[AsyncSession](engine, expire_on_commit=False)

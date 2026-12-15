@@ -2,6 +2,7 @@
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from app.db import SessionLocal, engine
 
@@ -30,3 +31,14 @@ async def test_app_sessions_carry_timeouts() -> None:
         result = await session.execute(text("SHOW lock_timeout"))
 
     assert result.scalar_one() == "5s"
+
+
+async def test_database_errors_do_not_carry_statement_parameters() -> None:
+    """A value bound to a failing statement is not in the error's text."""
+    with pytest.raises(DBAPIError) as caught:
+        async with engine.connect() as connection:
+            await connection.execute(text("SELECT CAST(:v AS integer) / 0"), {"v": 4599})
+
+    assert "4599" not in str(caught.value)
+    assert "[parameters" not in str(caught.value)
+    assert "hidden due to hide_parameters" in str(caught.value)
