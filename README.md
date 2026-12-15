@@ -20,27 +20,27 @@ Bank exports are messy in predictable ways: consecutive downloads overlap, the s
 
 ### Upload, then poll
 
-An upload is accepted durably and imported in the background by a worker, so the request never waits on parsing and a restart mid-import loses nothing. `POST /accounts/{id}/import` answers `202` with an import job and a `Location: /import-jobs/{id}` header, and the client polls that job until it is `succeeded` or `failed`. The job row and the file's raw bytes are committed in one transaction, so an accepted upload is never lost.
+An upload is accepted durably and imported in the background by a worker, so the request never waits on parsing and a restart mid-import loses nothing. `POST /v1/accounts/{id}/imports` answers `202` with an import job and a `Location: /v1/import-jobs/{id}` header, and the client polls that job until it is `succeeded` or `failed`. The job row and the file's raw bytes are committed in one transaction, so an accepted upload is never lost.
 
 ```bash
-curl -i -H "Authorization: Bearer $API_TOKEN" -F file=@export.csv http://localhost:8000/accounts/1/import
+curl -i -H "Authorization: Bearer $API_TOKEN" -F file=@export.csv http://localhost:8000/v1/accounts/1/imports
 # HTTP/1.1 202 Accepted
-# location: /import-jobs/7
+# location: /v1/import-jobs/7
 # {"id": 7, "account_id": 1, "filename": "export.csv", "status": "queued", "attempts": 0, ...}
 
-curl -H "Authorization: Bearer $API_TOKEN" http://localhost:8000/import-jobs/7
+curl -H "Authorization: Bearer $API_TOKEN" http://localhost:8000/v1/import-jobs/7
 # {"id": 7, "status": "succeeded", "batch_id": 3, "result": {"rows_read": 2, "inserted": 2, ...}, "error": null, ...}
 ```
 
-Once the job has `succeeded`, `result` holds exactly the body the import returned before it was queued: the same fields and values. A job that ends `failed` holds an `error` with the `status` the import would have answered and its `detail`, nothing from the file is stored, and the raw bytes are cleared. The same file can be uploaded again and makes a new job.
+Once the job has `succeeded`, `result` holds exactly the body the import returned before it was queued: the same fields and values. A job that ends `failed` holds an `error` with the `status` the import would have answered and the same `code`, `message` and `details` as the [error body](#the-api-contract), nothing from the file is stored, and the raw bytes are cleared. The same file can be uploaded again and makes a new job.
 
-Some answers come at once from stored data, without a job: a file already imported is `200` with `already_imported: true`, a voided file is `409`, an unknown account is `404`, a bank without a CSV import is `422`, a file over 10 MB is `413` and bytes that decode in neither UTF-8 nor the bank's fallback encoding are `400`. Uploading a file whose job is still `queued` or `running` answers `202` with that same job, and no second job is made.
+Some answers come at once from stored data, without a job: a file already imported is `200` with `already_imported: true`, a voided file is `409`, an unknown account is `404`, a bank without a CSV import is `422` (`csv_unsupported_account`), a file over 10 MB is `413` and bytes that decode in neither UTF-8 nor the bank's fallback encoding are `422` (`csv_encoding`). Uploading a file whose job is still `queued` or `running` answers `202` with that same job, and no second job is made.
 
 | Endpoint | Purpose |
 | --- | --- |
-| `POST /accounts/{id}/import` | Accepts a CSV and queues its import (`202`), or answers from stored data (`200`, `409`) |
-| `GET /import-jobs/{id}` | Reads one job: status, attempts, failures, times, batch, `result` or `error` |
-| `GET /import-jobs` | Lists jobs newest first; filter with `status` and `account_id`, cap with `limit` (default 100, at most 1000) |
+| `POST /v1/accounts/{id}/imports` | Accepts a CSV and queues its import (`202`), or answers from stored data (`200`, `409`) |
+| `GET /v1/import-jobs/{id}` | Reads one job: status, attempts, failures, times, batch, `result` or `error` |
+| `GET /v1/import-jobs` | Lists jobs newest first; filter with `status` and `account_id`, page with `limit` (default 100, at most 1000) and `cursor` |
 
 Neither job endpoint ever returns the file's bytes, and finished jobs are kept as the record of what was uploaded and why something failed.
 
@@ -59,19 +59,19 @@ Neither job endpoint ever returns the file's bytes, and finished jobs are kept a
 | --- | --- | --- |
 | The account does not exist | `failed` | `404` |
 | The account's bank has no CSV profile | `failed` | `422` |
-| The bytes decode in neither encoding | `failed` | `400` |
+| The bytes decode in neither encoding | `failed`, `csv_encoding` | `422` |
 | The file is already stored as a live batch | `succeeded`, with the `already_imported: true` result for that batch | - |
 | The file is stored as a voided batch | `failed` | `409` |
-| The bank exports no running balance (not built) | `failed` | `501` |
-| A row does not parse, or its balances do not add up | `failed` | `422` |
-| The file has no transactions | `failed` | `400` |
-| Balance conflict with stored rows | `failed`, with the conflict list as `detail` | `409` |
+| The bank exports no running balance (not built) | `failed`, `csv_unsupported_account` | `422` |
+| A row does not parse, an amount is past the largest the database stores, or its balances do not add up | `failed`, `csv_format` | `422` |
+| The file has no transactions | `failed`, `csv_empty` | `422` |
+| Balance conflict with stored rows | `failed`, `balance_conflict`, with the conflict list in `details` | `409` |
 | The account's import lock is busy | requeued in 10 seconds, not counted as a failure | - |
 | Lock timeout or deadlock | counted failure, retried | `409` |
 | Statement timeout | counted failure, retried | `500` |
 | A row collides with a concurrent write | counted failure, retried | `409` |
-| The database refuses a value in the file, such as a NUL character | `failed` | `422` |
-| Any other exception | counted failure, retried; a database error is stored as the driver's message only, never the statement or its row values, and every detail is capped at 500 characters | `500` |
+| The database refuses a value in the file, such as a NUL character | `failed`, `csv_format` with a fixed message | `422` |
+| Any other exception | counted failure, retried; stored as `internal` with a fixed message, because an exception's text can hold rows of the file, and logged instead | `500` |
 
 **Retries, the lease and ordering**
 
@@ -115,7 +115,7 @@ Rows order by booking date, then batch, then line in the file. On a day holding 
 | Gap filled | A later file supplies the missing rows | A previous chain break disappears | Imports the rows and reports the break in `gaps_closed` |
 | Conflict | The file disagrees with stored rows on dates they share, e.g. a restated row | A new chain break dated inside the overlap with stored rows | The job ends `failed` with a `409` error listing the conflicts; nothing is imported |
 
-Gaps are not errors: the import succeeds, and `GET /accounts/{id}/reconciliation` lists every gap still open. Conflicts are never stored. To accept the bank's restated version, void the stored batch (`python -m app.cli void <batch_id> --reason "..."`) and import the new file.
+Gaps are not errors: the import succeeds, and `GET /v1/accounts/{id}/reconciliation` lists every gap still open. Conflicts are never stored. To accept the bank's restated version, void the stored batch (`python -m app.cli void <batch_id> --reason "..."`) and import the new file.
 
 ### Descriptions
 
@@ -133,7 +133,7 @@ Every row keeps the bank's `raw_description` exactly as exported, alongside the 
 
 ### Idempotency keys
 
-The file hash makes uploading a file safe to repeat. Manual writes get the same protection from an `Idempotency-Key` header on `POST /transactions`: a retry with the same key and body replays the saved response instead of creating a second transaction, and reusing a key with a different body is rejected with `422`.
+The file hash makes uploading a file safe to repeat. Manual writes get the same protection from an `Idempotency-Key` header on `POST /v1/transactions`: a retry with the same key and body replays the saved response instead of creating a second transaction, and reusing a key with a different body is rejected with `422`.
 
 ### No fuzzy matching
 
@@ -145,30 +145,30 @@ A rule gives a category to transactions whose normalized description matches its
 
 Categorizing a transaction by hand teaches the system: unless the request sends `learn: false`, it saves an exact rule on that row's normalized description and categorizes the other uncategorized rows the rule matches. The response reports the `rule_id` and how many other rows (`also_categorized`) the learned rule took. Clearing a category never learns and never deletes a rule, and a row with an empty normalized description is categorized but teaches nothing. Rules also run over the new rows of every import.
 
-`POST /transactions/categorize` does the same for up to 500 transactions in one request: one `category_id` (or null to clear) for a list of `transaction_ids` with no repeats. It is all or nothing: an unknown id is a `404` and a split transaction a `409`, each naming the ids at fault, and nothing changes. With `learn` true (the default) it teaches one exact rule per distinct description and runs the rules once. The response reports `categorized` (the rows in the request), `rule_ids` (the rules learned) and `also_categorized` (rows outside the request that those rules took).
+`POST /v1/transactions/categorize` does the same for up to 500 transactions in one request: one `category_id` (or null to clear) for a list of `transaction_ids` with no repeats. It is all or nothing: an unknown id is a `404` and a split transaction a `409`, each naming the ids at fault, and nothing changes. With `learn` true (the default) it teaches one exact rule per distinct description and runs the rules once. The response reports `categorized` (the rows in the request), `rule_ids` (the rules learned) and `also_categorized` (rows outside the request that those rules took).
 
 ### Editing and deactivating a category
 
-`PATCH /categories/{id}` renames a category, changes `is_recurring` and deactivates or reactivates it with `archived: true` or `false`; `kind` and `parent_id` cannot be changed. A rename is a label change, so it shows on past months too. `DELETE /categories/{id}` removes a category nothing points at (no transaction, split, rule, allocation or child category) and deactivates one that is in use, returning it with a `200`. A deactivated category has `archived_at` set and a reactivated one has it null.
+`PATCH /v1/categories/{id}` renames a category, changes `is_recurring` and deactivates or reactivates it with `archived: true` or `false`; `kind` and `parent_id` cannot be changed. A rename is a label change, so it shows on past months too. `DELETE /v1/categories/{id}` removes a category nothing points at (no transaction, split, rule, allocation or child category) and deactivates one that is in use, returning it with a `200`. A deactivated category has `archived_at` set and a reactivated one has it null.
 
-Deactivating never changes the past: every transaction, split and allocation keeps its category, and a month's status still lists the category with the same figures wherever it has rows or an allocation. From the moment of deactivation the category is refused with a `409` wherever it would be given to something new: a transaction (single, bulk or on create), a rule or an allocation. Clearing a row's category and removing an existing allocation are still allowed. It is left out of `GET /categories` unless `include_archived=true`, its name stays reserved, and a new month does not copy its allocations.
+Deactivating never changes the past: every transaction, split and allocation keeps its category, and a month's status still lists the category with the same figures wherever it has rows or an allocation. From the moment of deactivation the category is refused with a `409` wherever it would be given to something new: a transaction (single, bulk or on create), a rule or an allocation. Clearing a row's category and removing an existing allocation are still allowed. It is left out of `GET /v1/categories` unless `include_archived=true`, its name stays reserved, and a new month does not copy its allocations.
 
-Its rules are kept but dormant: the rule run skips them, so they categorize nothing and `times_applied` stays put, and a weaker active rule can take the row instead. `GET /category-rules` reports `active: false` for them, and they work again, ranked as before, once the category is reactivated.
+Its rules are kept but dormant: the rule run skips them, so they categorize nothing and `times_applied` stays put, and a weaker active rule can take the row instead. `GET /v1/category-rules` reports `active: false` for them, and they work again, ranked as before, once the category is reactivated.
 
 Each rule records the `normalizer_version` that produced its token. After a normalizer bump, `python -m app.cli backfill` rewrites the stale descriptions, re-derives each learned rule's token from its source row's raw text, then applies the rules once. A rule typed by hand, one whose source row was voided, and one whose new token would be empty keep their token, and a rule whose new token collides with another rule's keeps its old token and is reported. `python -m app.cli backfill --dry-run` writes nothing and lists, for each stale rule, its token and match count before and after, flagging rules that would stop matching anything and the collisions a real run would hit.
 
 | Endpoint | Purpose |
 | --- | --- |
-| `PATCH /transactions/{id}/category` | Sets or clears a transaction's category by hand, learning an exact rule unless `learn` is false |
-| `POST /transactions/categorize` | Sets or clears one category on up to 500 transactions, all or nothing, learning an exact rule per distinct description unless `learn` is false |
-| `PATCH /categories/{id}` | Renames a category, changes `is_recurring`, or deactivates or reactivates it with `archived` |
-| `DELETE /categories/{id}` | Deletes an unused category (`204`) or deactivates one in use (`200`) |
-| `GET /categories?include_archived=` | Lists active categories; `include_archived=true` adds the deactivated ones |
-| `GET /transactions?category_id=&uncategorized=&period=` | Lists transactions in a category, or the uncategorized ones, or those transacted in a `YYYY-MM` month |
-| `POST /category-rules` | Creates a rule on the normalized form of its token |
-| `GET /category-rules` | Lists the rules, strongest first |
-| `DELETE /category-rules/{id}` | Deletes a rule; rows it already categorized keep their category |
-| `POST /category-rules/apply` | Runs every rule over the uncategorized transactions |
+| `PATCH /v1/transactions/{id}/category` | Sets or clears a transaction's category by hand, learning an exact rule unless `learn` is false |
+| `POST /v1/transactions/categorize` | Sets or clears one category on up to 500 transactions, all or nothing, learning an exact rule per distinct description unless `learn` is false |
+| `PATCH /v1/categories/{id}` | Renames a category, changes `is_recurring`, or deactivates or reactivates it with `archived` |
+| `DELETE /v1/categories/{id}` | Deletes an unused category (`204`) or deactivates one in use (`200`) |
+| `GET /v1/categories?include_archived=` | Lists active categories; `include_archived=true` adds the deactivated ones |
+| `GET /v1/transactions?category_id=&uncategorized=&period=` | Lists transactions in a category, or the uncategorized ones, or those transacted in a `YYYY-MM` month |
+| `POST /v1/category-rules` | Creates a rule on the normalized form of its token |
+| `GET /v1/category-rules` | Lists the rules, strongest first |
+| `DELETE /v1/category-rules/{id}` | Deletes a rule; rows it already categorized keep their category |
+| `POST /v1/category-rules/apply` | Runs every rule over the uncategorized transactions |
 
 ## Splits and transfer matches
 
@@ -176,36 +176,36 @@ Every transaction has at least one split, and its splits always add up to its am
 
 The one split with no category is the **remainder**: the part nobody has put in an envelope yet. An imported row is a single remainder until it is categorized. Splits are signed like their row, so the amounts are negative for an outflow. Splitting a row never changes its total.
 
-- **Carve** with `POST /transactions/{id}/splits` (`category_id` and `amount_cents`): the amount moves out of the remainder into a new categorized split. A row with no remainder is a `422` ("lower a split first"): an uncategorized import carves at once, while a categorized row is split by lowering its split with `PATCH`, then carving or categorizing the remainder.
-- **Lower** a split with `PATCH /transactions/{id}/splits/{split_id}` and the difference moves to the remainder, which is created if need be. **Raise** one and it eats the remainder; if the remainder is too small the `422` names the shortfall. The remainder's amount cannot be edited, but giving it a `category_id` makes it an ordinary split.
-- **Delete** a split with `DELETE /transactions/{id}/splits/{split_id}` and its amount goes to the remainder. Deleting the remainder, or a row's only split, is a `409`. A remainder that reaches zero disappears.
+- **Carve** with `POST /v1/transactions/{id}/splits` (`category_id` and `amount_cents`): the amount moves out of the remainder into a new categorized split. A row with no remainder is a `422` ("lower a split first"): an uncategorized import carves at once, while a categorized row is split by lowering its split with `PATCH`, then carving or categorizing the remainder.
+- **Lower** a split with `PATCH /v1/transactions/{id}/splits/{split_id}` and the difference moves to the remainder, which is created if need be. **Raise** one and it eats the remainder; if the remainder is too small the `422` names the shortfall. The remainder's amount cannot be edited, but giving it a `category_id` makes it an ordinary split.
+- **Delete** a split with `DELETE /v1/transactions/{id}/splits/{split_id}` and its amount goes to the remainder. Deleting the remainder, or a row's only split, is a `409`. A remainder that reaches zero disappears.
 - Every split endpoint answers `{transaction, splits, transfer_match_id}`. Checks run in this order: transaction `404`, split `404` (a split of another row too), category `404`, deactivated category `409`, a row owned by a transfer match `409`, then amounts `422`.
 
-A person's split write marks the row `categorized_by: manual`, so the rules leave it alone. The rule run, `PATCH /transactions/{id}/category` and bulk categorize skip or refuse a row with two or more splits.
+A person's split write marks the row `categorized_by: manual`, so the rules leave it alone. The rule run, `PATCH /v1/transactions/{id}/category` and bulk categorize skip or refuse a row with two or more splits.
 
 ### Transfer matches
 
-A transfer between your own accounts is matched by hand so it stops counting as spending and income. `POST /transfer-matches` takes `source_id` (the outflow), `destination_id` (the inflow) and, when the amounts differ, a `gap_category_id`. It answers `201` with a `Location` of `/transfer-matches/{id}`. The two rows must be in different accounts, a row can be in one match only, and a row split across categories cannot be matched. Checks run in this order: unknown row `404`, same account or wrong signs `422`, a row already matched `409`, a split row `409`, then the gap category (missing or needless `422`, unknown `404`, deactivated `409`, transfer-kind `422`).
+A transfer between your own accounts is matched by hand so it stops counting as spending and income. `POST /v1/transfer-matches` takes `source_id` (the outflow), `destination_id` (the inflow) and, when the amounts differ, a `gap_category_id`. It answers `201` with a `Location` of `/v1/transfer-matches/{id}`. The two rows must be in different accounts, a row can be in one match only, and a row split across categories cannot be matched. Checks run in this order: unknown row `404`, same account or wrong signs `422`, a row already matched `409`, a split row `409`, then the gap category (missing or needless `422`, unknown `404`, deactivated `409`, transfer-kind `422`).
 
 When the two amounts are equal, both rows are left out of every figure and counted in `excluded_transfer_rows`. When they differ, say €500.00 out and €498.50 in, the gap (€1.50) becomes a split in the gap category on the larger-magnitude row, and it counts in that category's envelope or in income; the rest of both rows is excluded. While a row is matched its splits cannot be written (`409`).
 
-`DELETE /transfer-matches/{id}` unmatches: it removes the gap split and restores the row's single split, with its `category_id` and `categorized_by` as before the match. Voiding an import batch that holds one side of a match does the same for the surviving row. `GET /transfer-matches` lists matches, filtered by `transaction_id` and `account_id`, with a `limit`. `gap_cents` is the gap split's signed amount, 0 when there is none.
+`DELETE /v1/transfer-matches/{id}` unmatches: it removes the gap split and restores the row's single split, with its `category_id` and `categorized_by` as before the match. Voiding an import batch that holds one side of a match does the same for the surviving row. `GET /v1/transfer-matches` lists matches, filtered by `transaction_id` and `account_id`, paged with `limit` and `cursor`. `GET /v1/transfer-matches/{id}` reads one match, which is what its `Location` names. `gap_cents` is the gap split's signed amount, 0 when there is none.
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /transactions/{id}/splits` | Reads a transaction with its splits and the match it is on |
-| `POST /transactions/{id}/splits` | Carves a categorized split out of the remainder |
-| `PATCH /transactions/{id}/splits/{split_id}` | Changes a split's amount (the remainder holds the difference) or category |
-| `DELETE /transactions/{id}/splits/{split_id}` | Deletes a split, moving its amount to the remainder |
-| `POST /transfer-matches` | Matches an outflow and an inflow as one transfer, with a gap split when the amounts differ |
-| `GET /transfer-matches?transaction_id=&account_id=&limit=` | Lists matches |
-| `DELETE /transfer-matches/{id}` | Unmatches, restoring both rows |
+| `GET /v1/transactions/{id}/splits` | Reads a transaction with its splits and the match it is on |
+| `POST /v1/transactions/{id}/splits` | Carves a categorized split out of the remainder |
+| `PATCH /v1/transactions/{id}/splits/{split_id}` | Changes a split's amount (the remainder holds the difference) or category |
+| `DELETE /v1/transactions/{id}/splits/{split_id}` | Deletes a split, moving its amount to the remainder |
+| `POST /v1/transfer-matches` | Matches an outflow and an inflow as one transfer, with a gap split when the amounts differ |
+| `GET /v1/transfer-matches?transaction_id=&account_id=&limit=` | Lists matches |
+| `DELETE /v1/transfer-matches/{id}` | Unmatches, restoring both rows |
 
 ## The monthly ritual
 
 Budgeting runs on envelopes: each month has an expected income, and every cent of it is allocated to an expense category so the allocations sum exactly to the income. A month is a budget period keyed `YYYY-MM` that moves forward only, `planned` then `active` then `closed`.
 
-1. Categorize last month's transactions and read its status. `GET /transactions?period=YYYY-MM&uncategorized=true` lists exactly the rows the month's status counts as uncategorized; categorize them in bulk with `POST /transactions/categorize` and read the list again until it is empty.
+1. Categorize last month's transactions and read its status. `GET /v1/transactions?period=YYYY-MM&uncategorized=true` lists exactly the rows the month's status counts as uncategorized; categorize them in bulk with `POST /v1/transactions/categorize` and read the list again until it is empty.
 2. Create next month with its expected income. Allocations for recurring expense categories are copied from the latest earlier month that has any; the expected income is not, so the new month reads `balanced: false` until it is done. Allocations of deactivated categories are not copied either, so the new month is short by their former amounts until they are reallocated.
 3. Set, change or remove allocations while the month is planned or active. A closed month refuses both.
 4. Activate the month. It is refused with a `422` unless the allocations sum exactly to the expected income, and activating it closes every earlier month that is still planned or active, so at most one month is active.
@@ -215,15 +215,15 @@ A month must be created as a period before its status can be read; an unknown mo
 
 | Endpoint | Purpose |
 | --- | --- |
-| `POST /budget-periods` | Creates a planned month with its expected income, pre-filled with recurring allocations |
-| `GET /budget-periods` | Lists the months, earliest first |
-| `GET /budget-periods/{period}` | Reads a month with its allocations, their total and whether it balances |
-| `PATCH /budget-periods/{period}` | Changes a planned or active month's expected income |
-| `DELETE /budget-periods/{period}` | Deletes a planned month and its allocations |
-| `PUT /budget-periods/{period}/allocations/{category_id}` | Sets or changes an expense category's allocation |
-| `DELETE /budget-periods/{period}/allocations/{category_id}` | Removes an allocation |
-| `POST /budget-periods/{period}/activate` | Activates a balanced planned month and closes earlier unclosed ones |
-| `GET /budget-periods/{period}/status` | Reports envelopes, income, uncategorized rows and whether the month balances |
+| `POST /v1/budget-periods` | Creates a planned month with its expected income, pre-filled with recurring allocations |
+| `GET /v1/budget-periods` | Lists the months, earliest first |
+| `GET /v1/budget-periods/{period}` | Reads a month with its allocations, their total and whether it balances |
+| `PATCH /v1/budget-periods/{period}` | Changes a planned or active month's expected income |
+| `DELETE /v1/budget-periods/{period}` | Deletes a planned month and its allocations |
+| `PUT /v1/budget-periods/{period}/allocations/{category_id}` | Sets or changes an expense category's allocation |
+| `DELETE /v1/budget-periods/{period}/allocations/{category_id}` | Removes an allocation |
+| `POST /v1/budget-periods/{period}/activate` | Activates a balanced planned month and closes earlier unclosed ones |
+| `GET /v1/budget-periods/{period}/status` | Reports envelopes, income, uncategorized rows and whether the month balances |
 
 ## Milestones
 
@@ -232,6 +232,22 @@ Two milestones are planned, dividing API from frontend. A discarded test spike h
 **Milestone 1** is the deployed API with OpenAPI docs as the interface. This favors building a complete working backend over making an abbreviated but usable frontend + backend.
 
 **Milestone 2** is a friendly frontend UI for household use on multiple device types. This milestone delivers a household-usable application. 
+
+## The API contract
+
+Every route is under `/v1`, except `/health`, `/docs` and `/openapi.json` at the root. A path without the prefix is a `404` with the code `route_not_found`. `openapi.json` at the repo root is the committed contract the frontend generates its types from; after changing a route or a schema, regenerate it with `uv run python scripts/export_openapi.py`, and the test suite fails while it is stale.
+
+**One error body.** Every non-2xx response, including a validation failure, an unknown path, a lock timeout and an unhandled error, is
+
+```json
+{"error": {"code": "already_exists", "message": "Category name already exists", "details": [{"loc": ["body", "name"], "msg": "Category name already exists", "type": "already_exists"}]}}
+```
+
+`details` is always present: a list of `{loc, msg, type}` for `invalid_request`, `invalid_cursor`, `already_exists` and `unknown_reference`, an object for `balance_conflict` and `allocation_imbalance`, and `null` for every other code. `ErrorCode` is append-only within `/v1`: a client treats an unknown code as the generic code for its status and never parses `message`.
+
+**Paging.** `GET /v1/transactions`, `/v1/import-jobs` and `/v1/transfer-matches` answer `{"items": [...], "next_cursor": ...}`. Pass `next_cursor` back as `?cursor=` with the same filters until it is `null`. The cursor is opaque; a malformed one, one made for other filters or one from another list is a `422` with `invalid_cursor`. There is no total. A walk reaches every matching row exactly once while the data does not change; a row inserted, or edited across the sort key or a filter, during a walk can be missed or repeated.
+
+**Timestamps** are `timestamptz` and are sent as UTC with an offset. Dates stay plain dates.
 
 ## Authentication
 
