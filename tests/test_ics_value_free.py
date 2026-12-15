@@ -14,6 +14,7 @@ from app.ics_synth import (
     Shape,
     StatementModel,
     format_euros,
+    format_rate,
     make_model,
     render_lines,
 )
@@ -27,7 +28,7 @@ def _secrets(model: StatementModel) -> set[str]:
         found.add(format_euros(row.amount_cents))
         if row.foreign is not None:
             found.add(format_euros(row.foreign.amount_cents))
-            found.add(str(row.foreign.rate).replace(".", ","))
+            found.add(format_rate(row.foreign.rate))
     found.add(format_euros(model.previous_balance_cents))
     found.add(format_euros(model.new_balance_cents))
     found.add(format_euros(model.payments_cents))

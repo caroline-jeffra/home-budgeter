@@ -165,6 +165,13 @@ def euros_for(foreign_cents: int, rate: Decimal) -> int:
     return int(euros)
 
 
+def format_rate(rate: Decimal) -> str:
+    """An exchange rate as printed: a comma and at least four decimals, like '160,0000'."""
+    exponent = rate.as_tuple().exponent
+    decimals = max(4, -exponent if isinstance(exponent, int) else 4)
+    return f"{rate:.{decimals}f}".replace(".", ",")
+
+
 def _date_text(day: date) -> str:
     return f"{day.day:02d} {MONTH_ABBREVIATIONS[day.month - 1]}"
 
@@ -176,11 +183,10 @@ def _row_lines(row: ModelRow) -> list[str]:
     if row.foreign is None:
         return [f"{dates} {row.description} {euros} {side}"]
     foreign = row.foreign
-    rate = f"{foreign.rate}".replace(".", ",")
     return [
         f"{dates} {row.description} {format_euros(foreign.amount_cents)} {foreign.currency} "
         f"{euros} {side}",
-        f"Wisselkoers {foreign.currency} {rate}",
+        f"Wisselkoers {foreign.currency} {format_rate(foreign.rate)}",
     ]
 
 

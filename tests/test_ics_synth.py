@@ -1,18 +1,24 @@
 """Tests for the synthetic ICS statement generator: seeded, deterministic, self-consistent."""
 
 import re
+from dataclasses import replace
 from decimal import Decimal
 
 import pytest
 
+from app.ics import parse_statement
 from app.ics_synth import (
     FOOTER,
     PAGE_LINES,
+    Foreign,
+    ModelRow,
     Shape,
     StatementModel,
     Variant,
+    euros_for,
     expected_statement,
     format_euros,
+    format_rate,
     layout,
     make_model,
     model_for_seed,
@@ -157,3 +163,30 @@ def test_format_euros() -> None:
     assert format_euros(5) == "0,05"
     assert format_euros(-123456) == "1.234,56"
     assert format_euros(100_000_000) == "1.000.000,00"
+
+
+@pytest.mark.parametrize(("rate", "text"), [(10000, "10000,0000"), (160, "160,0000")])
+def test_an_integer_exchange_rate_is_written_with_a_comma_and_parses(rate: int, text: str) -> None:
+    assert format_rate(Decimal(rate)) == text
+    assert format_rate(Decimal("1.5")) == "1,5000"
+    assert format_rate(Decimal("0.97905")) == "0,97905"
+
+    model = make_model(1, Shape.TWO_PAGE)
+    foreign = Foreign(5_000_000, "JPY", Decimal(rate))
+    swapped = False
+    card_rows: list[tuple[ModelRow, ...]] = []
+    for rows in model.card_rows:
+        out: list[ModelRow] = []
+        for row in rows:
+            if row.foreign is not None and not swapped:
+                row = replace(
+                    row, amount_cents=-euros_for(5_000_000, Decimal(rate)), foreign=foreign
+                )
+                swapped = True
+            out.append(row)
+        card_rows.append(tuple(out))
+    model = replace(model, card_rows=tuple(card_rows))
+
+    lines = render_lines(model)
+    assert f"Wisselkoers JPY {text}" in lines
+    assert parse_statement(lines) == expected_statement(model)
