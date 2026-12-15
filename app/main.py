@@ -16,10 +16,9 @@ from fastapi import (
     UploadFile,
     status,
 )
-from fastapi.requests import Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import CursorResult, func, or_, select, text, update
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import require_auth
@@ -39,7 +38,8 @@ from app.budget import (
 )
 from app.categories import read_for_use, require_active
 from app.continuity import chain_breaks
-from app.db import LOCK_CONFLICT_DETAIL, RETRYABLE_LOCK_ERRORS, get_session
+from app.db import get_session
+from app.errors import ApiError, BalanceConflictDetails, ErrorCode, generic_code, install_handlers
 from app.idempotency import KeyReusedError, claim, record, request_hash
 from app.importer import ImportRejected, check_upload
 from app.ingest import NORMALIZER_VERSION, PROFILES, normalize_text
@@ -118,6 +118,7 @@ from app.splits import (
 )
 
 app = FastAPI(title="Home Budgeter")
+install_handlers(app)
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -126,17 +127,6 @@ app.include_router(router)
 Session = Annotated[AsyncSession, Depends(get_session)]
 PeriodPath = Annotated[str, Path(pattern=PERIOD_PATTERN)]
 IdPath = Annotated[int, Path(ge=1, le=MAX_ID)]
-
-
-@app.exception_handler(OperationalError)
-async def lock_timeout_is_a_conflict(request: Request, exc: OperationalError) -> JSONResponse:
-    """A lock wait cut short, or lost to a deadlock, means another request holds the row: 409."""
-    if getattr(exc.orig, "sqlstate", None) not in RETRYABLE_LOCK_ERRORS:
-        raise exc
-    return JSONResponse(
-        status_code=status.HTTP_409_CONFLICT,
-        content={"detail": LOCK_CONFLICT_DETAIL},
-    )
 
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -205,10 +195,16 @@ IMPORT_ACCEPTED = {
 }
 
 
-def _rejected(exc: ImportRejected) -> HTTPException:
-    """The HTTP error for a rejection, with the same status and detail the import would store."""
-    detail = exc.detail if isinstance(exc.detail, str) else exc.detail.model_dump(mode="json")
-    return HTTPException(status_code=exc.status, detail=detail)
+def _rejected(exc: ImportRejected) -> ApiError:
+    """The HTTP error for a rejection, with the same status and message the import would store."""
+    if isinstance(exc.detail, str):
+        return ApiError(int(exc.status), generic_code(int(exc.status)), exc.detail)
+    return ApiError(
+        int(exc.status),
+        ErrorCode.BALANCE_CONFLICT,
+        exc.detail.message,
+        BalanceConflictDetails(conflicts=exc.detail.conflicts),
+    )
 
 
 @router.post(

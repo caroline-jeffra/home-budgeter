@@ -15,6 +15,7 @@ from app.db import SessionLocal, engine
 from app.idempotency import SavedResponse, claim, record
 from app.main import app
 from app.models import Base, Transaction
+from tests.error_helpers import error_of
 from tests.factories import make_account
 
 AUTH = {"Authorization": f"Bearer {settings.api_token}"}
@@ -62,7 +63,7 @@ async def test_the_same_key_with_a_different_body_is_422(
     )
 
     assert reused.status_code == 422
-    assert reused.json()["detail"] == "Idempotency-Key was already used with a different request"
+    assert error_of(reused).message == "Idempotency-Key was already used with a different request"
     assert await _count(session) == 1
 
 

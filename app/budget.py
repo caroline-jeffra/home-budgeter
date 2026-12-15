@@ -23,6 +23,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.categories import read_for_use, require_active
+from app.errors import AllocationImbalanceDetails, ApiError, ErrorCode
 from app.models import (
     BudgetAllocation,
     BudgetPeriod,
@@ -262,14 +263,15 @@ async def activate_period(session: AsyncSession, key: str) -> BudgetPeriodActiva
         )
     allocated = await allocated_total(session, target)
     if allocated != target.expected_income_cents:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={
-                "message": "Allocations must sum exactly to the expected income",
-                "expected_income_cents": target.expected_income_cents,
-                "allocated_cents": allocated,
-                "difference_cents": target.expected_income_cents - allocated,
-            },
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            ErrorCode.ALLOCATION_IMBALANCE,
+            "Allocations must sum exactly to the expected income",
+            AllocationImbalanceDetails(
+                expected_income_cents=target.expected_income_cents,
+                allocated_cents=allocated,
+                difference_cents=target.expected_income_cents - allocated,
+            ),
         )
 
     earlier = [period for period in locked if period.id != target.id]

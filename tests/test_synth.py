@@ -39,6 +39,7 @@ from app.synth import (
     reword,
     to_bytes,
 )
+from tests.error_helpers import details_of
 from tests.factories import make_account, make_import_batch
 from tests.import_helpers import AUTH, bytes_upload, upload_and_run
 from tests.test_continuity import _upload
@@ -373,7 +374,7 @@ async def test_a_forked_file_is_a_conflict_and_writes_nothing(
     )
 
     assert second.status_code == 409
-    assert second.json()["detail"]["conflicts"] != []
+    assert details_of(second)["conflicts"] != []
     stored = await session.scalar(
         select(func.count()).select_from(Transaction).where(Transaction.account_id == account_id)
     )

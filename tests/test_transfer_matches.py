@@ -19,6 +19,7 @@ from app.models import (
     TransferMatchRow,
 )
 from app.rules import apply_rules
+from tests.error_helpers import error_of
 from tests.factories import (
     make_account,
     make_category,
@@ -175,7 +176,7 @@ async def test_an_unknown_row_is_404_before_anything_else(
     )
 
     assert response.status_code == 404
-    assert "999999" in response.json()["detail"]
+    assert "999999" in error_of(response).message
 
 
 async def test_rows_in_one_account_are_422(client: AsyncClient, session: AsyncSession) -> None:
@@ -186,7 +187,7 @@ async def test_rows_in_one_account_are_422(client: AsyncClient, session: AsyncSe
     response = await _match(client, source, destination)
 
     assert response.status_code == 422
-    assert "account" in response.json()["detail"]
+    assert "account" in error_of(response).message
 
 
 @pytest.mark.parametrize(("sent", "received"), [(100, 100), (-100, -100), (0, 100), (-100, 0)])
@@ -212,7 +213,7 @@ async def test_a_row_already_matched_is_409_and_a_repeat_too(
     shares_source = await _match(client, source, other)
 
     assert (repeat.status_code, shares_source.status_code) == (409, 409)
-    assert str(source.id) in shares_source.json()["detail"]
+    assert str(source.id) in error_of(shares_source).message
 
 
 async def test_a_split_row_is_409(client: AsyncClient, session: AsyncSession) -> None:
@@ -224,7 +225,7 @@ async def test_a_split_row_is_409(client: AsyncClient, session: AsyncSession) ->
     response = await _match(client, source, destination)
 
     assert response.status_code == 409
-    assert str(source.id) in response.json()["detail"]
+    assert str(source.id) in error_of(response).message
 
 
 async def test_the_gap_category_checks_run_in_order(
@@ -248,7 +249,7 @@ async def test_the_gap_category_checks_run_in_order(
         409,
         422,
     ]
-    assert "10 cents" in missing.json()["detail"]
+    assert "10 cents" in error_of(missing).message
     assert await _splits(session, lossy_source) == [(None, -1_000)]
 
 
@@ -325,7 +326,7 @@ async def test_categorizing_a_matched_row_is_409_and_changes_nothing(
     )
 
     assert response.status_code == 409
-    assert "transfer match" in response.json()["detail"]
+    assert "transfer match" in error_of(response).message
     await session.refresh(source)
     assert (source.category_id, source.categorized_by) == (None, None)
 
@@ -345,7 +346,7 @@ async def test_bulk_categorizing_a_matched_row_is_409_naming_it(
     )
 
     assert response.status_code == 409
-    detail = response.json()["detail"]
+    detail = error_of(response).message
     assert str(destination.id) in detail
     assert str(plain.id) not in detail
 

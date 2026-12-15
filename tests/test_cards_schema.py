@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models import BankName
+from tests.error_helpers import error_of
 from tests.factories import (
     make_account,
     make_card,
@@ -117,4 +118,4 @@ async def test_csv_import_into_an_ics_account_is_422(
     )
 
     assert response.status_code == 422
-    assert "statements" in response.json()["detail"]
+    assert "statements" in error_of(response).message

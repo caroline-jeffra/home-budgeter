@@ -19,6 +19,7 @@ from app.models import BankName, ImportBatch, ImportJob, ImportJobStatus
 from app.runner import RunOutcome, run_next
 from app.void import void_batch
 from app.worker import Worker
+from tests.error_helpers import error_of
 from tests.factories import make_account, make_import_batch
 from tests.import_helpers import AUTH, bytes_upload, csv_upload, upload_and_run
 from tests.real_commits import RealDb
@@ -148,7 +149,7 @@ async def test_a_voided_file_is_answered_409_with_no_job(
     again = await post(client, account_id)
 
     assert again.status_code == 409
-    assert "bank restated" in again.json()["detail"]
+    assert "bank restated" in error_of(again).message
     assert await job_count(session) == jobs
 
 
@@ -313,7 +314,7 @@ async def test_a_file_whose_job_keeps_finishing_is_a_409_asking_for_a_retry(
     response = await post(client, account.id)
 
     assert response.status_code == 409
-    assert "retry" in response.json()["detail"]
+    assert "retry" in error_of(response).message
 
 
 def test_the_openapi_document_lists_200_and_202_with_the_location_header() -> None:

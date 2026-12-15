@@ -33,6 +33,7 @@ from app.ingest import (
 from app.models import ImportBatch, ImportJob, ImportJobStatus, Transaction, TransactionSplit
 from app.runner import RunOutcome, run_next
 from app.void import void_batch
+from tests.error_helpers import error_of
 from tests.factories import make_account, make_category, make_import_batch, make_rule
 from tests.import_helpers import AUTH, bytes_upload, upload_and_run
 from tests.import_helpers import csv_upload as _csv_upload
@@ -544,7 +545,7 @@ async def test_uploading_a_voided_file_is_a_conflict(
     response = await upload_and_run(client, session, account_id, _csv_upload(TWO_ROWS))
 
     assert response.status_code == 409
-    assert "bank restated 08-08" in response.json()["detail"]
+    assert "bank restated 08-08" in error_of(response).message
 
 
 async def test_import_records_a_batch(client: AsyncClient, session: AsyncSession) -> None:
@@ -599,7 +600,7 @@ async def test_import_malformed_row_persists_nothing(
     response = await upload_and_run(client, session, account_id, _csv_upload(lines))
 
     assert response.status_code == 422
-    assert "line 3" in response.json()["detail"]
+    assert "line 3" in error_of(response).message
 
     count = await session.scalar(
         select(func.count()).select_from(Transaction).where(Transaction.account_id == account_id)
@@ -693,7 +694,7 @@ async def test_import_undecodable_file_is_400(client: AsyncClient, session: Asyn
     response = await upload_and_run(client, session, account_id, bytes_upload(body))
 
     assert response.status_code == 400
-    assert response.json()["detail"] == "File is neither UTF-8 nor cp1252"
+    assert error_of(response).message == "File is neither UTF-8 nor cp1252"
     count = await session.scalar(
         select(func.count()).select_from(ImportBatch).where(ImportBatch.account_id == account_id)
     )
@@ -715,7 +716,7 @@ async def test_import_without_data_rows_is_400(
     response = await upload_and_run(client, session, account_id, bytes_upload(body))
 
     assert response.status_code == 400
-    assert response.json()["detail"] == "File has no transactions"
+    assert error_of(response).message == "File has no transactions"
     count = await session.scalar(
         select(func.count()).select_from(ImportBatch).where(ImportBatch.account_id == account_id)
     )
@@ -739,7 +740,7 @@ async def test_import_integrity_error_is_409(client: AsyncClient, session: Async
     )
 
     assert response.status_code == 409
-    assert "retry" in response.json()["detail"]
+    assert "retry" in error_of(response).message
 
 
 async def test_every_imported_row_ends_with_one_split_matching_its_category(

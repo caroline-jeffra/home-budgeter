@@ -13,6 +13,7 @@ from app.config import settings
 from app.db import engine
 from app.models import ImportJob, ImportJobStatus
 from app.schemas import ImportResult
+from tests.error_helpers import error_of
 from tests.factories import make_account, make_import_batch, make_import_job
 
 AUTH = {"Authorization": f"Bearer {settings.api_token}"}
@@ -168,7 +169,7 @@ async def test_an_unknown_job_is_404(client: AsyncClient) -> None:
     response = await client.get("/import-jobs/999999", headers=AUTH)
 
     assert response.status_code == 404
-    assert response.json()["detail"] == "No import job with id 999999"
+    assert error_of(response).message == "No import job with id 999999"
 
 
 @pytest.mark.parametrize("path", ["/import-jobs", "/import-jobs/1"])

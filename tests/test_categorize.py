@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.ingest import NORMALIZER_VERSION
 from app.models import CategorizedBy, CategoryKind, CategoryRule, MatchType, Transaction
+from tests.error_helpers import error_of
 from tests.factories import make_category, make_rule, make_split, make_transaction
 
 AUTH = {"Authorization": f"Bearer {settings.api_token}"}
@@ -328,7 +329,7 @@ async def test_categorize_errors_come_in_the_documented_order(
             json={"category_id": category_id},
             headers=AUTH,
         )
-        return response.status_code, response.json()["detail"]
+        return response.status_code, error_of(response).message
 
     assert await categorize(999_999, 999_998) == (404, "No transaction with id 999999")
     assert await categorize(split_row.id, 999_998) == (404, "No category with id 999998")

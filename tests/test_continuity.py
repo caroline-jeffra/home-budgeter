@@ -18,6 +18,7 @@ from app.continuity import (
 )
 from app.ingest import import_rows
 from app.models import Account, ImportBatch, Transaction
+from tests.error_helpers import details_of
 from tests.factories import make_account, make_import_batch, make_transaction
 from tests.import_helpers import AUTH, csv_upload, upload_and_run
 from tests.test_ingest import BEA_LINE, HEADER, TRTP_LINE
@@ -182,7 +183,7 @@ async def test_a_restated_row_is_a_conflict_and_writes_nothing(
     second = await _upload(client, session, account_id, [HEADER, RESTATED_TRTP_LINE])
 
     assert second.status_code == 409
-    assert second.json()["detail"]["conflicts"] == [
+    assert details_of(second)["conflicts"] == [
         {"booked_on": "2026-08-08", "expected_before_cents": 23604, "actual_before_cents": 8604}
     ]
     transactions = await session.scalar(

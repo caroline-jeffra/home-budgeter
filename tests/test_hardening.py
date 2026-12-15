@@ -10,7 +10,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.main import lock_timeout_is_a_conflict
+from app.errors import lock_timeout_handler
 from app.models import CategorizedBy
 from app.rules import apply_rules
 from tests.factories import (
@@ -204,13 +204,13 @@ def _operational_error(sqlstate: str) -> OperationalError:
 
 
 async def test_a_lock_timeout_is_a_409() -> None:
-    response = await lock_timeout_is_a_conflict(cast(Request, None), _operational_error("55P03"))
+    response = await lock_timeout_handler(cast(Request, None), _operational_error("55P03"))
 
     assert response.status_code == 409
 
 
 async def test_a_deadlock_is_a_409() -> None:
-    response = await lock_timeout_is_a_conflict(cast(Request, None), _operational_error("40P01"))
+    response = await lock_timeout_handler(cast(Request, None), _operational_error("40P01"))
 
     assert response.status_code == 409
 
@@ -219,4 +219,4 @@ async def test_other_database_errors_are_not_swallowed() -> None:
     error = _operational_error("57014")
 
     with pytest.raises(OperationalError):
-        await lock_timeout_is_a_conflict(cast(Request, None), error)
+        await lock_timeout_handler(cast(Request, None), error)

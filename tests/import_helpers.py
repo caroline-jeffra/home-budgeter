@@ -7,6 +7,13 @@ from httpx import AsyncClient, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.errors import (
+    BalanceConflictDetails,
+    ErrorBody,
+    ErrorCode,
+    ErrorResponse,
+    generic_code,
+)
 from app.importer import import_csv
 from app.runner import Importer, run_next
 
@@ -38,7 +45,7 @@ async def upload_and_run(
     Answers the upload gave from stored data (200, 400, 404, 409, 413, 422) come back as
     they are. A queued upload must answer 202 with a `Location`; the job is run once, and
     what comes back is the result with status 200, or the job's error with its stored
-    status and a `detail`, exactly what the old synchronous endpoint answered."""
+    status in the error envelope."""
     response = await client.post(f"/accounts/{account_id}/import", files=files, headers=AUTH)
     if response.status_code != 202:
         return response
@@ -51,4 +58,20 @@ async def upload_and_run(
     if job["result"] is not None:
         return Response(200, json=job["result"])
     assert job["error"] is not None, job
-    return Response(job["error"]["status"], json={"detail": job["error"]["detail"]})
+    return Response(job["error"]["status"], json=_envelope(job["error"]))
+
+
+def _envelope(error: dict[str, Any]) -> dict[str, Any]:
+    """A stored job error as the synchronous endpoint's error body."""
+    status, detail = error["status"], error["detail"]
+    if isinstance(detail, str):
+        return ErrorResponse(
+            error=ErrorBody(code=generic_code(status), message=detail, details=None)
+        ).model_dump(mode="json")
+    return ErrorResponse(
+        error=ErrorBody(
+            code=ErrorCode.BALANCE_CONFLICT,
+            message=detail["message"],
+            details=BalanceConflictDetails(conflicts=detail["conflicts"]),
+        )
+    ).model_dump(mode="json")

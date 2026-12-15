@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models import BudgetPeriod, PeriodState
+from tests.error_helpers import details_of, error_of
 from tests.factories import make_budget_allocation, make_budget_period
 
 AUTH = {"Authorization": f"Bearer {settings.api_token}"}
@@ -78,7 +79,8 @@ async def test_an_unbalanced_period_is_refused_with_the_three_amounts_and_nothin
     response = await _activate(client, "2026-05")
 
     assert response.status_code == 422
-    detail = response.json()["detail"]
+    detail = details_of(response)
+    assert error_of(response).code == "allocation_imbalance"
     assert (
         detail["expected_income_cents"],
         detail["allocated_cents"],
@@ -99,7 +101,7 @@ async def test_over_allocating_is_refused_with_a_negative_difference(
 
     response = await _activate(client, "2026-05")
 
-    assert (response.status_code, response.json()["detail"]["difference_cents"]) == (422, -2_500)
+    assert (response.status_code, details_of(response)["difference_cents"]) == (422, -2_500)
 
 
 async def test_a_period_with_no_allocations_and_no_income_activates(
