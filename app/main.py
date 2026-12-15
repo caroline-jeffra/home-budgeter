@@ -1330,7 +1330,7 @@ async def delete_budget_period(period: PeriodPath, session: Session) -> Response
     if found.state is not PeriodState.PLANNED:
         raise conflict(
             f"Budget period {period} is {found.state.value}; only a planned one can be deleted",
-            ErrorCode.PERIOD_NOT_OPEN,
+            ErrorCode.PERIOD_NOT_PLANNED,
         )
     await session.delete(found)
     await session.commit()

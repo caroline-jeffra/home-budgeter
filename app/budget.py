@@ -73,7 +73,7 @@ async def get_period(session: AsyncSession, key: str, *, lock: bool = False) -> 
 def require_open(period: BudgetPeriod) -> None:
     """Refuse a change to a closed period with a 409; planned and active periods may change."""
     if period.state is PeriodState.CLOSED:
-        raise conflict(f"Budget period {period.period} is closed", ErrorCode.PERIOD_NOT_OPEN)
+        raise conflict(f"Budget period {period.period} is closed", ErrorCode.PERIOD_CLOSED)
 
 
 def require_non_negative(amount_cents: int, field: str) -> None:
@@ -238,7 +238,7 @@ async def activate_period(session: AsyncSession, key: str) -> BudgetPeriodActiva
     if target.state is not PeriodState.PLANNED:
         raise conflict(
             f"Budget period {key} is {target.state.value}; only a planned one can be activated",
-            ErrorCode.PERIOD_NOT_OPEN,
+            ErrorCode.PERIOD_NOT_PLANNED,
         )
     later = await session.scalar(
         select(BudgetPeriod.period)
@@ -250,7 +250,8 @@ async def activate_period(session: AsyncSession, key: str) -> BudgetPeriodActiva
     )
     if later is not None:
         raise conflict(
-            f"Budget period {later} is already active or closed, and is later than {key}"
+            f"Budget period {later} is already active or closed, and is later than {key}",
+            ErrorCode.PERIOD_OUT_OF_ORDER,
         )
     allocated = await allocated_total(session, target)
     if allocated != target.expected_income_cents:

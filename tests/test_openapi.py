@@ -106,6 +106,8 @@ def test_the_error_codes_are_an_enum_and_the_description_maps_codes_to_details()
     description = schemas["ErrorBody"]["description"]
     for code in ("invalid_request", "invalid_cursor", "already_exists", "unknown_reference"):
         assert f"`{code}`" in description
+    for code in ErrorCode:
+        assert f"`{code.value}`" in description
     assert "BalanceConflictDetails" in description and "AllocationImbalanceDetails" in description
     assert "append-only" in _spec()["info"]["description"]
     assert "`/v2`" in _spec()["info"]["description"]

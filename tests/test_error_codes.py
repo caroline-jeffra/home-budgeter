@@ -126,21 +126,28 @@ async def test_a_category_that_comes_into_use_during_a_delete_is_category_in_use
     assert (response.status_code, error_of(response).code) == (409, "category_in_use")
 
 
-async def test_changing_or_deleting_a_period_that_is_not_open_is_period_not_open(
+async def test_period_refusals_say_closed_not_planned_or_out_of_order(
     client: AsyncClient, session: AsyncSession
 ) -> None:
     await make_budget_period(session, period="2026-04", state=PeriodState.CLOSED)
     await make_budget_period(session, period="2026-05", state=PeriodState.ACTIVE)
+    await make_budget_period(session, period="2026-03", state=PeriodState.PLANNED)
 
     patched = await client.patch(
         "/budget-periods/2026-04", json={"expected_income_cents": 5}, headers=AUTH
     )
     deleted = await client.delete("/budget-periods/2026-05", headers=AUTH)
     activated = await client.post("/budget-periods/2026-05/activate", headers=AUTH)
+    out_of_order = await client.post("/budget-periods/2026-03/activate", headers=AUTH)
 
-    assert [(r.status_code, error_of(r).code) for r in (patched, deleted, activated)] == [
-        (409, "period_not_open")
-    ] * 3
+    assert [
+        (r.status_code, error_of(r).code) for r in (patched, deleted, activated, out_of_order)
+    ] == [
+        (409, "period_closed"),
+        (409, "period_not_planned"),
+        (409, "period_not_planned"),
+        (409, "period_out_of_order"),
+    ]
 
 
 async def test_deleting_the_remainder_or_the_only_split_is_split_remainder_protected(

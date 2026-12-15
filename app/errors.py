@@ -48,7 +48,9 @@ class ErrorCode(enum.StrEnum):
     IMPORT_BUSY = "import_busy"
     IMPORT_CHANGED = "import_changed"
     CATEGORY_IN_USE = "category_in_use"
-    PERIOD_NOT_OPEN = "period_not_open"
+    PERIOD_CLOSED = "period_closed"
+    PERIOD_NOT_PLANNED = "period_not_planned"
+    PERIOD_OUT_OF_ORDER = "period_out_of_order"
     SPLIT_REMAINDER_PROTECTED = "split_remainder_protected"
     CSV_FORMAT = "csv_format"
     CSV_ENCODING = "csv_encoding"
@@ -125,7 +127,15 @@ class ErrorBody(BaseModel):
     `unknown_reference` carry a list of `ValidationIssue`; `balance_conflict` carries
     `BalanceConflictDetails`; `allocation_imbalance` carries `AllocationImbalanceDetails`;
     `already_exists` carries a `ValidationIssue` list when one field is to blame, otherwise null;
-    every other code carries null."""
+    every other code carries null.
+
+    The codes: `bad_request`, `unauthorized`, `not_found`, `route_not_found`,
+    `method_not_allowed`, `conflict`, `payload_too_large`, `invalid_request`, `internal`,
+    `invalid_cursor`, `locked`, `already_exists`, `unknown_reference`, `balance_conflict`,
+    `file_voided`, `import_busy`, `import_changed`, `category_in_use`, `period_closed`,
+    `period_not_planned`, `period_out_of_order`, `split_remainder_protected`, `csv_format`,
+    `csv_encoding`, `csv_empty`, `csv_unsupported_account`, `idempotency_key_reused` and
+    `allocation_imbalance`."""
 
     code: ErrorCode
     message: str
