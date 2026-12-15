@@ -153,6 +153,6 @@ async def test_transactions_report_their_card_and_transaction_date(
 
     listed = await client.get(f"/transactions?account_id={account.id}", headers=AUTH)
 
-    (row,) = listed.json()
+    (row,) = listed.json()["items"]
     assert (row["card_identifier"], row["card_id"]) == ("410", card.id)
     assert row["transacted_on"] == row["booked_on"]

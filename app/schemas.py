@@ -487,3 +487,24 @@ class TransferMatchRead(BaseModel):
     gap_split_id: Id | None
     gap_cents: Cents
     gap_category_id: Id | None
+
+
+class TransactionPage(BaseModel):
+    """One page of transactions, newest first, and the cursor of the next page."""
+
+    items: list[TransactionRead]
+    next_cursor: str | None
+
+
+class ImportJobPage(BaseModel):
+    """One page of import jobs, newest first, and the cursor of the next page."""
+
+    items: list[ImportJobRead]
+    next_cursor: str | None
+
+
+class TransferMatchPage(BaseModel):
+    """One page of transfer matches, oldest first, and the cursor of the next page."""
+
+    items: list[TransferMatchRead]
+    next_cursor: str | None

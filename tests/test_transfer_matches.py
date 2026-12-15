@@ -300,10 +300,10 @@ async def test_list_filters_by_transaction_and_account(
     by_account = await client.get(f"/transfer-matches?account_id={account.id}", headers=AUTH)
     limited = await client.get("/transfer-matches?limit=1", headers=AUTH)
 
-    assert [m["id"] for m in everything.json()] == [first["id"], second["id"]]
-    assert [m["id"] for m in by_row.json()] == [second["id"]]
-    assert [m["id"] for m in by_account.json()] == [first["id"]]
-    assert [m["id"] for m in limited.json()] == [first["id"]]
+    assert [m["id"] for m in everything.json()["items"]] == [first["id"], second["id"]]
+    assert [m["id"] for m in by_row.json()["items"]] == [second["id"]]
+    assert [m["id"] for m in by_account.json()["items"]] == [first["id"]]
+    assert [m["id"] for m in limited.json()["items"]] == [first["id"]]
 
 
 async def test_the_endpoints_require_auth(client: AsyncClient) -> None:

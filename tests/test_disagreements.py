@@ -265,7 +265,9 @@ async def test_transactions_expose_their_raw_description(
         "/transactions", params={"account_id": account.id, "limit": 50}, headers=AUTH
     )
 
-    assert sorted(t["raw_description"] for t in listed.json()) == sorted(
+    assert sorted(t["raw_description"] for t in listed.json()["items"]) == sorted(
         row.description for row in rows
     )
-    assert all(t["description"] == normalize_text(t["raw_description"]) for t in listed.json())
+    assert all(
+        t["description"] == normalize_text(t["raw_description"]) for t in listed.json()["items"]
+    )

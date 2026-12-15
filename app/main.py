@@ -16,7 +16,7 @@ from fastapi import (
     status,
 )
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import CursorResult, func, or_, select, text, update
+from sqlalchemy import CursorResult, func, or_, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -73,6 +73,16 @@ from app.models import (
     TransferMatch,
     TransferMatchRow,
 )
+from app.pagination import (
+    CURSOR_DESCRIPTION,
+    DEFAULT_LIMIT,
+    IMPORT_JOBS,
+    MAX_LIMIT,
+    TRANSACTIONS,
+    TRANSFER_MATCHES,
+    decode_cursor,
+    encode_cursor,
+)
 from app.rules import apply_rules, apply_rules_by_rule, learn_rule, precedence
 from app.schemas import (
     MAX_ID,
@@ -99,6 +109,7 @@ from app.schemas import (
     CategoryUpdate,
     HouseholdMemberCreate,
     HouseholdMemberRead,
+    ImportJobPage,
     ImportJobRead,
     ImportResult,
     ReconciliationRead,
@@ -108,9 +119,11 @@ from app.schemas import (
     TransactionCategorize,
     TransactionCategorized,
     TransactionCreate,
+    TransactionPage,
     TransactionRead,
     TransactionSplitsRead,
     TransferMatchCreate,
+    TransferMatchPage,
     TransferMatchRead,
 )
 from app.splits import (
@@ -277,21 +290,31 @@ async def read_import_job(job_id: IdPath, session: Session) -> ImportJob:
     return job
 
 
-@router.get("/import-jobs", response_model=list[ImportJobRead])
+@router.get("/import-jobs", response_model=ImportJobPage)
 async def list_import_jobs(
     session: Session,
     job_status: Annotated[ImportJobStatus | None, Query(alias="status")] = None,
     account_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
-    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
-) -> Sequence[ImportJob]:
-    """Lists import jobs newest-first, capped at `limit`, never loading file bytes."""
+    cursor: Annotated[str | None, Query(description=CURSOR_DESCRIPTION)] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
+) -> dict[str, Any]:
+    """Lists import jobs newest-first in pages of `limit`, never loading file bytes."""
+    filters = {"status": None if job_status is None else job_status.value, "account_id": account_id}
     query = select(ImportJob)
+    if cursor is not None:
+        (after,) = decode_cursor(cursor, IMPORT_JOBS, filters)
+        query = query.where(ImportJob.id < after)
     if job_status is not None:
         query = query.where(ImportJob.status == job_status)
     if account_id is not None:
         query = query.where(ImportJob.account_id == account_id)
-    result = await session.scalars(query.order_by(ImportJob.id.desc()).limit(limit))
-    return result.all()
+    rows = (await session.scalars(query.order_by(ImportJob.id.desc()).limit(limit + 1))).all()
+    page = rows[:limit]
+    more = len(rows) > limit
+    return {
+        "items": page,
+        "next_cursor": encode_cursor(IMPORT_JOBS, (page[-1].id,), filters) if more else None,
+    }
 
 
 @router.get("/accounts/{account_id}/reconciliation", response_model=ReconciliationRead)
@@ -993,17 +1016,22 @@ async def match_transfer(
     return answer
 
 
-@router.get("/transfer-matches", response_model=list[TransferMatchRead])
+@router.get("/transfer-matches", response_model=TransferMatchPage)
 async def list_transfer_matches(
     session: Session,
     transaction_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
     account_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
-    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
-) -> list[TransferMatchRead]:
-    """Lists matches, oldest first, capped at `limit`.
+    cursor: Annotated[str | None, Query(description=CURSOR_DESCRIPTION)] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
+) -> dict[str, Any]:
+    """Lists matches, oldest first, in pages of `limit`.
 
     `transaction_id` keeps the match a row is on; `account_id` the matches with a row in it."""
+    filters = {"transaction_id": transaction_id, "account_id": account_id}
     query = select(TransferMatch)
+    if cursor is not None:
+        (after,) = decode_cursor(cursor, TRANSFER_MATCHES, filters)
+        query = query.where(TransferMatch.id > after)
     if transaction_id is not None:
         query = query.where(
             or_(
@@ -1020,8 +1048,23 @@ async def list_transfer_matches(
             )
             .exists()
         )
-    matches = (await session.scalars(query.order_by(TransferMatch.id).limit(limit))).all()
-    return [await read_match(session, match) for match in matches]
+    rows = (await session.scalars(query.order_by(TransferMatch.id).limit(limit + 1))).all()
+    page = rows[:limit]
+    return {
+        "items": [await read_match(session, match) for match in page],
+        "next_cursor": (
+            encode_cursor(TRANSFER_MATCHES, (page[-1].id,), filters) if len(rows) > limit else None
+        ),
+    }
+
+
+@router.get("/transfer-matches/{match_id}", response_model=TransferMatchRead)
+async def read_transfer_match(match_id: IdPath, session: Session) -> TransferMatchRead:
+    """Reads one transfer match with its two amounts and its gap."""
+    match = await session.get(TransferMatch, match_id)
+    if match is None:
+        raise not_found(f"No transfer match with id {match_id}")
+    return await read_match(session, match)
 
 
 @router.delete(
@@ -1037,7 +1080,7 @@ async def unmatch_transfer(match_id: IdPath, session: Session) -> Response:
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.get("/transactions", response_model=list[TransactionRead])
+@router.get("/transactions", response_model=TransactionPage)
 async def list_transactions(
     session: Session,
     account_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
@@ -1046,15 +1089,30 @@ async def list_transactions(
     category_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
     uncategorized: bool = False,
     period: Annotated[str | None, Query(pattern=PERIOD_PATTERN)] = None,
-    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
-) -> Sequence[Transaction]:
-    """Lists transactions newest-first, capped at `limit`.
+    cursor: Annotated[str | None, Query(description=CURSOR_DESCRIPTION)] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
+) -> dict[str, Any]:
+    """Lists transactions newest-first, by `(booked_on, id)`, in pages of `limit`.
 
     `period` keeps rows transacted in that month and `uncategorized` the rows the month's
-    status counts as uncategorized; `category_id` cannot be combined with `uncategorized`."""
+    status counts as uncategorized; `category_id` cannot be combined with `uncategorized`,
+    and `date_from` cannot be after `date_to`."""
+    filters = {
+        "account_id": account_id,
+        "date_from": date_from,
+        "date_to": date_to,
+        "category_id": category_id,
+        "uncategorized": uncategorized,
+        "period": period,
+    }
+    after = None if cursor is None else decode_cursor(cursor, TRANSACTIONS, filters)
     if category_id is not None and uncategorized:
         raise invalid("category_id and uncategorized cannot be combined", "query", "uncategorized")
+    if date_from is not None and date_to is not None and date_from > date_to:
+        raise invalid("date_from cannot be after date_to", "query", "date_from")
     query = select(Transaction)
+    if after is not None:
+        query = query.where(tuple_(Transaction.booked_on, Transaction.id) < tuple_(*after))
     if category_id is not None:
         query = query.where(has_split_in(category_id))
     if uncategorized:
@@ -1068,9 +1126,18 @@ async def list_transactions(
     if date_to is not None:
         query = query.where(Transaction.booked_on <= date_to)
 
-    query = query.order_by(Transaction.booked_on.desc(), Transaction.id.desc()).limit(limit)
-    result = await session.scalars(query)
-    return result.all()
+    query = query.order_by(Transaction.booked_on.desc(), Transaction.id.desc()).limit(limit + 1)
+    rows = (await session.scalars(query)).all()
+    page = rows[:limit]
+    more = len(rows) > limit
+    return {
+        "items": page,
+        "next_cursor": (
+            encode_cursor(TRANSACTIONS, (page[-1].booked_on, page[-1].id), filters)
+            if more
+            else None
+        ),
+    }
 
 
 @router.post("/budget-periods", response_model=BudgetPeriodDetail, status_code=201)

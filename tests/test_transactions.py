@@ -76,7 +76,7 @@ async def test_date_filter_bounds_are_inclusive(client: AsyncClient, session: As
         params={"date_from": "2026-03-01", "date_to": "2026-03-31"},
         headers=AUTH,
     )
-    assert len(listed.json()) == 3
+    assert len(listed.json()["items"]) == 3
 
 
 async def test_date_filter_excludes_outside_the_range(
@@ -93,7 +93,7 @@ async def test_date_filter_excludes_outside_the_range(
         params={"date_from": "2026-03-02", "date_to": "2026-03-30"},
         headers=AUTH,
     )
-    assert [t["booked_on"] for t in listed.json()] == ["2026-03-15"]
+    assert [t["booked_on"] for t in listed.json()["items"]] == ["2026-03-15"]
 
 
 async def test_account_filter_isolates(client: AsyncClient, session: AsyncSession) -> None:
@@ -105,7 +105,7 @@ async def test_account_filter_isolates(client: AsyncClient, session: AsyncSessio
     await session.commit()
 
     listed = await client.get("/transactions", params={"account_id": wanted.id}, headers=AUTH)
-    assert [t["description"] for t in listed.json()] == ["Mine"]
+    assert [t["description"] for t in listed.json()["items"]] == ["Mine"]
 
 
 async def test_combined_filters_intersect(client: AsyncClient, session: AsyncSession) -> None:
@@ -122,7 +122,7 @@ async def test_combined_filters_intersect(client: AsyncClient, session: AsyncSes
         params={"account_id": wanted.id, "date_from": "2026-03-01", "date_to": "2026-03-31"},
         headers=AUTH,
     )
-    assert [t["description"] for t in listed.json()] == ["Hit"]
+    assert [t["description"] for t in listed.json()["items"]] == ["Hit"]
 
 
 async def test_transactions_require_auth(client: AsyncClient) -> None:
@@ -151,7 +151,7 @@ async def _listed(client: AsyncClient, query: str) -> list[int]:
     """GETs /transactions with a query string, asserts a 200 and returns the ids in order."""
     response = await client.get(f"/transactions?{query}", headers=AUTH)
     assert response.status_code == 200
-    return [row["id"] for row in response.json()]
+    return [row["id"] for row in response.json()["items"]]
 
 
 async def test_category_filter_keeps_only_that_category(
