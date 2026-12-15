@@ -21,7 +21,9 @@ async def require_auth(
     missing-credentials case inside this function rather than in FastAPI's
     security scheme, so milestone 2 swaps the comparison below for JWT
     verification without touching a caller."""
-    if creds is None or not secrets.compare_digest(creds.credentials, settings.api_token):
+    if creds is None or not secrets.compare_digest(
+        creds.credentials.encode(), settings.api_token.encode()
+    ):
         raise ApiError(
             status.HTTP_401_UNAUTHORIZED,
             ErrorCode.UNAUTHORIZED,

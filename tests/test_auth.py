@@ -39,3 +39,10 @@ async def test_correct_token_is_200(client: AsyncClient) -> None:
     """A correct authentication token returns a 200."""
     result = await client.get("/_probe", headers={"Authorization": f"Bearer {settings.api_token}"})
     assert result.status_code == 200
+
+
+async def test_non_ascii_token_is_401_not_500(client: AsyncClient) -> None:
+    """A bearer token with non-ASCII text is a plain wrong token."""
+    result = await client.get("/_probe", headers={b"Authorization": "Bearer é".encode()})
+    assert result.status_code == 401
+    assert result.headers["www-authenticate"] == "Bearer"
