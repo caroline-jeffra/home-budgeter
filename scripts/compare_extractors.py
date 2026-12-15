@@ -43,18 +43,15 @@ FX_LINE = re.compile(r"^\s*Wisselkoers\s+[A-Z]{3}\s+\d+,\d+\s*$")
 CARD_HEADER = re.compile(r"Uw Card met als laatste vier cijfers\s+\d{4}")
 ANY_AMOUNT = re.compile(AMOUNT)
 
-TOTALS = {
-    "vorig": re.compile(rf"Vorig tegoed.*?(?P<eur>{AMOUNT})(?:\s+(?P<side>Af|Bij))?"),
-    "uit": re.compile(rf"Totaal nieuwe uitgaven.*?(?P<eur>{AMOUNT})"),
-    "ontv": re.compile(rf"Totaal ontvangen betalingen.*?(?P<eur>{AMOUNT})"),
-    "nieuw": re.compile(rf"Nieuw openstaand saldo.*?(?P<eur>{AMOUNT})(?:\s+(?P<side>Af|Bij))?"),
-}
+# The summary box is a label row, then one row of four `€ amount Af|Bij` values in order:
+# previous balance, payments received, new spending, new balance. It repeats on later pages.
+SUMMARY_LABELS = re.compile(r"Totaal ontvangen betalingen.*Totaal nieuwe uitgaven")
+SUMMARY_AMOUNT = re.compile(rf"(?:€\s*)?(?P<eur>{AMOUNT})\s+(?P<side>Af|Bij)")
+CARRIED_ROW = re.compile(r"(?i)\bvorig saldo\b")
 KEYWORDS = [
     "Volgnummer",
-    "Vorig tegoed",
     "Totaal nieuwe uitgaven",
     "Totaal ontvangen betalingen",
-    "Nieuw openstaand saldo",
     "Wisselkoers",
     "Uw Card met als laatste vier cijfers",
 ]
@@ -209,6 +206,8 @@ class Result:
     foreign_rows: int = 0
     fx_lines: int = 0
     fx_orphans: int = 0
+    carried_rows: int = 0
+    summary_rows: int = 0
     card_sections: int = 0
     keywords_missing: list[str] = field(default_factory=list)
     ligature_chars: int = 0
@@ -228,15 +227,18 @@ def analyse(pages: list[str]) -> Result:
     r.replacement_chars = text.count("�")
     r.private_use_chars = sum(1 for c in text if unicodedata.category(c) == "Co")
     r.keywords_missing = [kw for kw in KEYWORDS if kw not in text]
-    totals: dict[str, tuple[Decimal, str | None]] = {}
+    summary: list[tuple[Decimal, str]] = []
+    carried: list[Decimal] = []
     prev_was_foreign = False
-    for ln in lines:
-        hit_total = False
-        for key, rx in TOTALS.items():
-            m = rx.search(ln)
-            if m and key not in totals:
-                totals[key] = (euros(m["eur"]), m.groupdict().get("side"))
-                hit_total = True
+    for n, ln in enumerate(lines):
+        if SUMMARY_LABELS.search(ln) and not summary and n + 1 < len(lines):
+            found = [(euros(m["eur"]), m["side"]) for m in SUMMARY_AMOUNT.finditer(lines[n + 1])]
+            if len(found) == 4:
+                summary = found
+        if len(SUMMARY_AMOUNT.findall(ln)) >= 2:
+            r.summary_rows += 1
+            prev_was_foreign = False
+            continue
         if CARD_HEADER.search(ln):
             r.card_sections += 1
         if FX_LINE.match(ln):
@@ -251,37 +253,36 @@ def analyse(pages: list[str]) -> Result:
             r.foreign_rows += 1
             r.rows_af.append(euros(fm["eur"]))
             prev_was_foreign = True
-        elif m and not hit_total:
+        elif m and CARRIED_ROW.search(ln):
+            r.carried_rows += 1
+            carried.append(euros(m["eur"]) * (1 if m["side"] == "Bij" else -1))
+            prev_was_foreign = False
+        elif m:
             (r.rows_af if m["side"] == "Af" else r.rows_bij).append(euros(m["eur"]))
             prev_was_foreign = False
         else:
             prev_was_foreign = False
-            if ANY_AMOUNT.search(ln) and not hit_total and len(r.unmatched_amount_shapes) < 15:
+            if ANY_AMOUNT.search(ln) and len(r.unmatched_amount_shapes) < 15:
                 r.unmatched_amount_shapes.append(mask(ln))
 
     def check(name: str, ok: bool | None) -> None:
         r.checks[name] = "n/a" if ok is None else ("PASS" if ok else "FAIL")
 
-    check(
-        "Af rows = Totaal nieuwe uitgaven",
-        sum(r.rows_af) == totals["uit"][0] if "uit" in totals else None,
-    )
-    check(
-        "Bij rows = Totaal ontvangen",
-        sum(r.rows_bij) == totals["ontv"][0] if "ontv" in totals else None,
-    )
-    if all(k in totals for k in ("vorig", "uit", "ontv", "nieuw")):
-        # Balance is owed when marked Af (or unmarked); a Bij balance is a credit.
-        def signed(key: str) -> Decimal:
-            amount, side = totals[key]
-            return -amount if side == "Bij" else amount
+    if summary:
+        (vorig, v_side), (ontv, _), (uit, _), (nieuw, n_side) = summary
 
-        check(
-            "Vorig ± totals = Nieuw saldo",
-            signed("vorig") + totals["uit"][0] - totals["ontv"][0] == signed("nieuw"),
-        )
+        def owed(amount: Decimal, side: str) -> Decimal:
+            # Af is a balance owed; Bij is a credit balance.
+            return amount if side == "Af" else -amount
+
+        check("Af rows = Totaal nieuwe uitgaven", sum(r.rows_af) == uit)
+        check("Bij rows = Totaal ontvangen", sum(r.rows_bij) == ontv)
+        if carried:
+            check("Bij rows + carried = Totaal ontvangen", sum(r.rows_bij) + sum(carried) == ontv)
+        check("Vorig ± totals = Nieuw", owed(vorig, v_side) + uit - ontv == owed(nieuw, n_side))
     else:
-        check("Vorig ± totals = Nieuw saldo", None)
+        for name in ("Af rows = …", "Bij rows = …", "Vorig ± totals = …"):
+            check(name, None)
     return r
 
 
@@ -322,6 +323,7 @@ def main() -> None:
                 f"  {name:18} pages={r.pages} lines={r.lines} "
                 f"af={len(r.rows_af)} bij={len(r.rows_bij)} foreign={r.foreign_rows} "
                 f"fx={r.fx_lines} fx_orphans={r.fx_orphans} cards={r.card_sections} "
+                f"carried={r.carried_rows} summary_rows={r.summary_rows} "
                 f"lig={r.ligature_chars} U+FFFD={r.replacement_chars} "
                 f"pua={r.private_use_chars} {r.seconds:.2f}s"
             )
