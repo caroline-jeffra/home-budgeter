@@ -85,7 +85,7 @@ class StatementFormatError(ValueError):
     """A statement failed a check. It names the check and a line number, never statement text."""
 
     def __init__(self, check: Check, line_no: int | None = None) -> None:
-        super().__init__(check.value, line_no)
+        super().__init__(check, line_no)
         self.check = check
         self.line_no = line_no
 

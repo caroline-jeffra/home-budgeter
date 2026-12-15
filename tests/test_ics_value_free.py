@@ -1,5 +1,7 @@
 """An error from the parser holds a check name and a line number, and nothing of the statement."""
 
+import copy
+import pickle
 import traceback
 from collections.abc import Callable, Sequence
 
@@ -82,3 +84,15 @@ def test_a_corrupt_pdf_error_holds_no_original_exception() -> None:
     with pytest.raises(StatementFormatError) as raised:
         extract_lines(b"%PDF-1.7\ngarbage")
     assert raised.value.__context__ is None and raised.value.__cause__ is None
+
+
+@pytest.mark.parametrize("line_no", [None, 12])
+def test_an_error_survives_pickle_and_copy(line_no: int | None) -> None:
+    error = StatementFormatError(app.ics.Check.DATES, line_no)
+    for twin in (pickle.loads(pickle.dumps(error)), copy.copy(error), copy.deepcopy(error)):
+        assert isinstance(twin, StatementFormatError)
+        assert isinstance(twin.check, app.ics.Check)
+        assert twin.check is error.check
+        assert twin.line_no == line_no
+        assert str(twin) == str(error)
+        assert repr(twin) == repr(error)
