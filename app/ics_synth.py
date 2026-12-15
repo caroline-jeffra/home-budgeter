@@ -588,16 +588,25 @@ def unrecognized_line(lines: Sequence[str]) -> list[str]:
 
 def booked_after_statement(lines: Sequence[str]) -> list[str]:
     """Book a purchase on the day after the statement date. The parser resolves a purchase
-    date relative to its booking, so a booking past the statement is how dates go wrong."""
-    at = next(n for n, line in enumerate(lines) if line.startswith("Datum Klant-nummer")) + 1
-    day, month_word, *_ = lines[at].split()
+    date relative to its booking, so a booking past the statement is how dates go wrong.
+
+    The late day stays in the statement's month, so the year roll cannot hide it: on a
+    statement dated the 28th the statement moves to the 27th and the purchase books on the 28th.
+    """
+    header = next(n for n, line in enumerate(lines) if line.startswith("Datum Klant-nummer")) + 1
+    day, month_word, rest = lines[header].split(" ", 2)
     month = MONTH_WORDS.index(month_word)
-    late = f"{int(day) + 1:02d} {MONTH_ABBREVIATIONS[month]}"
-    at = _first_row(lines, side="Af")
-    dates = _DATES_AT_START.match(lines[at])
+    late_day = int(day) + 1
+    out = list(lines)
+    if late_day > 28:
+        late_day = int(day)
+        out[header] = f"{late_day - 1:02d} {month_word} {rest}"
+    late = f"{late_day:02d} {MONTH_ABBREVIATIONS[month]}"
+    at = _first_row(out, side="Af")
+    dates = _DATES_AT_START.match(out[at])
     assert dates is not None
-    changed = f"{dates['d1']} {late} {lines[at][dates.end() :]}"
-    return [*lines[:at], changed, *lines[at + 1 :]]
+    out[at] = f"{dates['d1']} {late} {out[at][dates.end() :]}"
+    return out
 
 
 def impossible_date(lines: Sequence[str]) -> list[str]:

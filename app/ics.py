@@ -308,7 +308,7 @@ def _parse(lines: Sequence[str], cursor: _Cursor) -> Statement:
     if unrecognized is not None:
         raise StatementFormatError(Check.UNRECOGNIZED_ROW, unrecognized)
     for parsed in rows:
-        # A refund can carry an old purchase date, so the gap has no upper limit.
+        # A purchase takes its year from its booking, so only a booking past the statement fails.
         if parsed.transacted_on is None or not (
             parsed.transacted_on <= parsed.booked_on <= statement_date
         ):

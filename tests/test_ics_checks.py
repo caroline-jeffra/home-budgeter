@@ -9,6 +9,7 @@ from app.ics_synth import (
     MUTATORS,
     Shape,
     bad_rate,
+    booked_after_statement,
     flip_payments_side,
     flip_spending_side,
     impossible_date,
@@ -101,3 +102,19 @@ def test_a_flipped_summary_side_names_the_summary_amount_line() -> None:
             parse_statement(lines)
         assert raised.value.line_no is not None
         assert "Totaal nieuwe uitgaven" in lines[raised.value.line_no - 2]
+
+
+@pytest.mark.parametrize("shape", [shape for shape in Shape if shape is not Shape.ZERO_SPEND])
+def test_a_booking_after_the_statement_fails_dates_for_every_statement_day(shape: Shape) -> None:
+    days = set()
+    for seed in range(300):
+        model = make_model(seed, shape)
+        try:
+            lines = booked_after_statement(render_lines(model))
+        except ValueError:  # no plain spending row to move
+            continue
+        days.add(model.statement_date.day)
+        with pytest.raises(StatementFormatError) as raised:
+            parse_statement(lines)
+        assert raised.value.check is Check.DATES, (seed, model.statement_date)
+    assert 28 in days or shape is Shape.DECEMBER_ON_JANUARY
