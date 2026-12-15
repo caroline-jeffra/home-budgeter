@@ -261,7 +261,8 @@ def _parse(lines: Sequence[str], cursor: _Cursor) -> Statement:
             continue
         if found := _CARD.fullmatch(line):
             card = found["last4"]
-            cards.append(card)
+            if card not in cards:
+                cards.append(card)
             continue
         foreign = _FOREIGN_ROW.fullmatch(line)
         row = foreign or _PLAIN_ROW.fullmatch(line)

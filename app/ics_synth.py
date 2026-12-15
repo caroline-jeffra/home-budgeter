@@ -6,7 +6,7 @@ reads, `expected_statement` says what parsing those lines must give back."""
 import random
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
@@ -128,6 +128,8 @@ class StatementModel:
     previous_balance_cents: int
     account_rows: tuple[ModelRow, ...]
     card_rows: tuple[tuple[ModelRow, ...], ...]
+    repeat_card_header: bool = False
+    """Whether a page break inside a card's rows repeats that card's header on the new page."""
 
     @property
     def rows(self) -> tuple[ModelRow, ...]:
@@ -223,22 +225,28 @@ class Layout:
     row_lines: tuple[int, ...]
 
 
+def _card_header(card: str) -> list[str]:
+    return [f"Uw Card met als laatste vier cijfers {card}", HOLDER]
+
+
 def _paginate(model: StatementModel, pages: int) -> tuple[Layout, int]:
     lines: list[str] = []
     row_lines: list[int] = []
     page = 0
     page_start = 0
 
-    def open_page() -> None:
+    def open_page(repeat: str | None = None) -> None:
         nonlocal page, page_start
         page += 1
         page_start = len(lines)
         lines.extend(_head(model, page, pages))
+        if repeat is not None:
+            lines.extend(_card_header(repeat))
 
-    def place(item: list[str]) -> int:
+    def place(item: list[str], card: str | None = None) -> int:
         if len(lines) - page_start + len(item) + len(FOOTER) > PAGE_LINES:
             lines.extend(FOOTER)
-            open_page()
+            open_page(card if model.repeat_card_header else None)
         first = len(lines) + 1
         lines.extend(item)
         return first
@@ -247,9 +255,9 @@ def _paginate(model: StatementModel, pages: int) -> tuple[Layout, int]:
     for row in model.account_rows:
         row_lines.append(place(_row_lines(row)))
     for card, rows in zip(model.cards, model.card_rows, strict=True):
-        place([f"Uw Card met als laatste vier cijfers {card}", HOLDER])
+        place(_card_header(card))
         for row in rows:
-            row_lines.append(place(_row_lines(row)))
+            row_lines.append(place(_row_lines(row), card))
     lines.extend(FOOTER)
     return Layout(tuple(lines), tuple(row_lines)), page
 
@@ -411,6 +419,8 @@ def make_model(seed: int, shape: Shape = Shape.STANDARD) -> StatementModel:
             (*account, ModelRow(due, due, PAYMENT, extra)),
             card_rows,
         )
+    if shape is Shape.TWO_PAGE and rng.random() < 0.5:
+        model = replace(model, repeat_card_header=True)
     return model
 
 

@@ -235,3 +235,39 @@ def test_29_february_booked_in_march_of_a_leap_year() -> None:
 
     assert statement.rows[0].transacted_on == date(2028, 2, 29)
     assert statement.rows[0].booked_on == date(2028, 3, 1)
+
+
+REPEATED = [
+    "Datum Klant-nummer Volgnummer Pagina",  # 1
+    "10 februari 2027 12345678901 4 1 van 2",  # 2
+    LABEL_TO_OWED,  # 3
+    "\u20ac 0,00 \u20ac 0,00 \u20ac 18,00 Af \u20ac 18,00 Af",  # 4
+    "Datum Datum Omschrijving Bedrag Munt Bedrag",  # 5
+    "Uw Card met als laatste vier cijfers 1111",  # 6
+    "Mw. T. Testpersoon",  # 7
+    "02 feb. 03 feb. Bol.com Utrecht 10,00 Af",  # 8
+    "Uw Card met als laatste vier cijfers 2222",  # 9
+    "Mw. T. Testpersoon",  # 10
+    "04 feb. 05 feb. HEMA Rotterdam 5,00 Af",  # 11
+    "Bestedingslimiet Minimaal te betalen bedrag",  # 12
+    "\u20ac 3.000,00 \u20ac 25,00",  # 13
+    "Datum Klant-nummer Volgnummer Pagina",  # 14
+    "10 februari 2027 12345678901 4 2 van 2",  # 15
+    LABEL_TO_OWED,  # 16
+    "\u20ac 0,00 \u20ac 0,00 \u20ac 18,00 Af \u20ac 18,00 Af",  # 17
+    "Datum Datum Omschrijving Bedrag Munt Bedrag",  # 18
+    "Uw Card met als laatste vier cijfers 1111",  # 19
+    "Mw. T. Testpersoon",  # 20
+    "06 feb. 07 feb. Spotify Stockholm 3,00 Af",  # 21
+]
+
+
+def test_a_card_header_repeated_on_a_later_page_re_enters_that_card() -> None:
+    statement = parse_statement(REPEATED)
+
+    assert statement.cards == ("1111", "2222")
+    assert [(row.line_no, row.card_identifier, row.amount_cents) for row in statement.rows] == [
+        (8, "1111", -1_000),
+        (11, "2222", -500),
+        (21, "1111", -300),
+    ]

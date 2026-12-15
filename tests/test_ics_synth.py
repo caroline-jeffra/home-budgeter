@@ -84,6 +84,16 @@ def test_a_two_page_shape_is_always_exactly_two_pages(seed: int) -> None:
     assert sum(line == FOOTER[-1] for line in lines) == 2
 
 
+def test_a_two_page_shape_sometimes_repeats_the_card_header_on_page_two() -> None:
+    header = "Uw Card met als laatste vier cijfers"
+    repeats = {
+        sum(line.startswith(header) for line in render_lines(make_model(seed, Shape.TWO_PAGE)))
+        - len(make_model(seed, Shape.TWO_PAGE).cards)
+        for seed in range(30)
+    }
+    assert repeats == {0, 1}
+
+
 def test_no_page_runs_past_its_capacity() -> None:
     lines = render_lines(make_model(1, Shape.TWO_PAGE))
     pages: list[list[str]] = [[]]
