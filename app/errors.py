@@ -121,10 +121,11 @@ ErrorDetails = list[ValidationIssue] | BalanceConflictDetails | AllocationImbala
 class ErrorBody(BaseModel):
     """The error: a code to branch on, a message for a person, and typed details.
 
-    `details` is always present. By `code`: `invalid_request`, `invalid_cursor`,
-    `already_exists` and `unknown_reference` carry a list of `ValidationIssue`;
-    `balance_conflict` carries `BalanceConflictDetails`; `allocation_imbalance` carries
-    `AllocationImbalanceDetails`; every other code carries null."""
+    `details` is always present. By `code`: `invalid_request`, `invalid_cursor` and
+    `unknown_reference` carry a list of `ValidationIssue`; `balance_conflict` carries
+    `BalanceConflictDetails`; `allocation_imbalance` carries `AllocationImbalanceDetails`;
+    `already_exists` carries a `ValidationIssue` list when one field is to blame, otherwise null;
+    every other code carries null."""
 
     code: ErrorCode
     message: str

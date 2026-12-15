@@ -243,7 +243,7 @@ Every route is under `/v1`, except `/health`, `/docs` and `/openapi.json` at the
 {"error": {"code": "already_exists", "message": "Category name already exists", "details": [{"loc": ["body", "name"], "msg": "Category name already exists", "type": "already_exists"}]}}
 ```
 
-`details` is always present: a list of `{loc, msg, type}` for `invalid_request`, `invalid_cursor`, `already_exists` and `unknown_reference`, an object for `balance_conflict` and `allocation_imbalance`, and `null` for every other code. `ErrorCode` is append-only within `/v1`: a client treats an unknown code as the generic code for its status and never parses `message`.
+`details` is always present: a list of `{loc, msg, type}` for `invalid_request`, `invalid_cursor` and `unknown_reference`, an object for `balance_conflict` and `allocation_imbalance`, and `null` for every other code. `already_exists` carries a `ValidationIssue` list when one field is to blame, otherwise null (a repeated transaction row has no single field, so it is null). `ErrorCode` is append-only within `/v1`: a client treats an unknown code as the generic code for its status and never parses `message`.
 
 **Paging.** `GET /v1/transactions`, `/v1/import-jobs` and `/v1/transfer-matches` answer `{"items": [...], "next_cursor": ...}`. Pass `next_cursor` back as `?cursor=` with the same filters until it is `null`. The cursor is opaque; a malformed one, one made for other filters or one from another list is a `422` with `invalid_cursor`. There is no total. A walk reaches every matching row exactly once while the data does not change; a row inserted, or edited across the sort key or a filter, during a walk can be missed or repeated.
 

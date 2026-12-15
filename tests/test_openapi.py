@@ -1,6 +1,7 @@
 """The OpenAPI document the frontend's types are generated from."""
 
 import inspect
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -130,3 +131,13 @@ async def test_the_declared_status_hook_fails_a_status_no_route_declares(
 ) -> None:
     with pytest.raises(AssertionError, match="declares"):
         await client.get("/_openapi/undeclared-409")
+
+
+def test_already_exists_details_are_documented_as_a_list_or_null() -> None:
+    sentence = "a `ValidationIssue` list when one field is to blame, otherwise null"
+    assert (
+        f"`already_exists` carries {sentence}"
+        in _spec()["components"]["schemas"]["ErrorBody"]["description"]
+    )
+    readme = Path("README.md").read_text()
+    assert f"`already_exists` carries {sentence}" in readme
