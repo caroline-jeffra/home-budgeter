@@ -15,6 +15,7 @@ from fastapi import (
     UploadFile,
     status,
 )
+from fastapi.requests import Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import CursorResult, func, or_, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
@@ -143,9 +144,17 @@ from app.splits import (
 app = FastAPI(title="Home Budgeter")
 install_handlers(app)
 
-router = APIRouter(dependencies=[Depends(require_auth)])
-
-app.include_router(router)
+v1 = APIRouter(prefix="/v1", dependencies=[Depends(require_auth)])
+accounts_router = APIRouter(tags=["accounts"])
+imports_router = APIRouter(tags=["imports"])
+categories_router = APIRouter(tags=["categories"])
+rules_router = APIRouter(tags=["rules"])
+household_router = APIRouter(tags=["household"])
+cards_router = APIRouter(tags=["cards"])
+transactions_router = APIRouter(tags=["transactions"])
+splits_router = APIRouter(tags=["splits"])
+transfers_router = APIRouter(tags=["transfers"])
+budget_router = APIRouter(tags=["budget"])
 
 Session = Annotated[AsyncSession, Depends(get_session)]
 PeriodPath = Annotated[str, Path(pattern=PERIOD_PATTERN)]
@@ -166,7 +175,7 @@ async def health_check(session: Annotated[AsyncSession, Depends(get_session)]) -
     return {"status": "ok"}
 
 
-@router.post("/accounts", response_model=AccountRead, status_code=201)
+@accounts_router.post("/accounts", response_model=AccountRead, status_code=201)
 async def create_account(payload: AccountCreate, session: Session) -> Account:
     """Creates an account with unique name and unique IBAN. Duplicates are a 409."""
     account = Account(**payload.model_dump())
@@ -182,7 +191,7 @@ async def create_account(payload: AccountCreate, session: Session) -> Account:
     return account
 
 
-@router.get("/accounts", response_model=list[AccountRead])
+@accounts_router.get("/accounts", response_model=list[AccountRead])
 async def list_accounts(session: Session) -> Sequence[Account]:
     """Lists all accounts, oldest first."""
     result = await session.scalars(select(Account).order_by(Account.id))
@@ -211,7 +220,10 @@ IMPORT_ACCEPTED = {
     "description": "The file is queued for a background import. Poll the job in `Location`.",
     "headers": {
         "Location": {
-            "description": "The import job to poll, as a relative path: `/import-jobs/{id}`.",
+            "description": (
+                "The import job to poll, as a path relative to the API origin: "
+                "`/v1/import-jobs/{id}`."
+            ),
             "schema": {"type": "string"},
         }
     },
@@ -228,13 +240,14 @@ def _rejected(exc: ImportRejected) -> ApiError:
     return ApiError(int(exc.status), exc.code, message, details)
 
 
-@router.post(
-    "/accounts/{account_id}/import",
+@imports_router.post(
+    "/accounts/{account_id}/imports",
     response_model=ImportResult,
     status_code=status.HTTP_200_OK,
     responses={status.HTTP_202_ACCEPTED: IMPORT_ACCEPTED},
 )
 async def import_transactions(
+    request: Request,
     account_id: IdPath,
     session: Session,
     file: Annotated[UploadFile, File()],
@@ -273,7 +286,7 @@ async def import_transactions(
             return JSONResponse(
                 status_code=status.HTTP_202_ACCEPTED,
                 content=ImportJobRead.model_validate(job).model_dump(mode="json"),
-                headers={"Location": f"/import-jobs/{job.id}"},
+                headers={"Location": request.app.url_path_for("read_import_job", job_id=job.id)},
             )
     raise conflict(
         "This file's import changed while it was being queued; retry the upload.",
@@ -281,7 +294,7 @@ async def import_transactions(
     )
 
 
-@router.get("/import-jobs/{job_id}", response_model=ImportJobRead)
+@imports_router.get("/import-jobs/{job_id}", response_model=ImportJobRead)
 async def read_import_job(job_id: IdPath, session: Session) -> ImportJob:
     """Reads one import job: its status, and its result or error once it has finished."""
     job = await session.get(ImportJob, job_id)
@@ -290,7 +303,7 @@ async def read_import_job(job_id: IdPath, session: Session) -> ImportJob:
     return job
 
 
-@router.get("/import-jobs", response_model=ImportJobPage)
+@imports_router.get("/import-jobs", response_model=ImportJobPage)
 async def list_import_jobs(
     session: Session,
     job_status: Annotated[ImportJobStatus | None, Query(alias="status")] = None,
@@ -317,7 +330,7 @@ async def list_import_jobs(
     }
 
 
-@router.get("/accounts/{account_id}/reconciliation", response_model=ReconciliationRead)
+@accounts_router.get("/accounts/{account_id}/reconciliation", response_model=ReconciliationRead)
 async def reconcile_account(account_id: IdPath, session: Session) -> ReconciliationRead:
     """Every gap in an account's balance chain; conflicts are never stored."""
     if await session.get(Account, account_id) is None:
@@ -326,7 +339,7 @@ async def reconcile_account(account_id: IdPath, session: Session) -> Reconciliat
     return ReconciliationRead(account_id=account_id, continuous=not gaps, gaps=gaps)
 
 
-@router.post("/categories", response_model=CategoryRead, status_code=201)
+@categories_router.post("/categories", response_model=CategoryRead, status_code=201)
 async def create_category(payload: CategoryCreate, session: Session) -> Category:
     """Creates a category. The name is unique; a duplicate is a 409."""
     category = Category(**payload.model_dump())
@@ -340,7 +353,7 @@ async def create_category(payload: CategoryCreate, session: Session) -> Category
     return category
 
 
-@router.patch("/categories/{category_id}", response_model=CategoryRead)
+@categories_router.patch("/categories/{category_id}", response_model=CategoryRead)
 async def update_category(
     category_id: IdPath, payload: CategoryUpdate, session: Session
 ) -> Category:
@@ -378,7 +391,7 @@ async def update_category(
     return category
 
 
-@router.delete(
+@categories_router.delete(
     "/categories/{category_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     response_model=None,
@@ -432,7 +445,7 @@ async def delete_category(category_id: IdPath, session: Session) -> Response:
     return JSONResponse(content=CategoryRead.model_validate(category).model_dump(mode="json"))
 
 
-@router.get("/categories", response_model=list[CategoryRead])
+@categories_router.get("/categories", response_model=list[CategoryRead])
 async def list_categories(session: Session, include_archived: bool = False) -> Sequence[Category]:
     """Lists active categories alphabetically; `include_archived` adds the deactivated ones."""
     query = select(Category).order_by(Category.name)
@@ -455,7 +468,7 @@ def _rule_read(rule: CategoryRule, *, active: bool) -> CategoryRuleRead:
     )
 
 
-@router.post("/category-rules", response_model=CategoryRuleRead, status_code=201)
+@rules_router.post("/category-rules", response_model=CategoryRuleRead, status_code=201)
 async def create_category_rule(payload: CategoryRuleCreate, session: Session) -> CategoryRuleRead:
     """Creates a rule on the normalized form of `match_token`; a duplicate is a 409."""
     token = normalize_text(payload.match_token)
@@ -483,7 +496,7 @@ async def create_category_rule(payload: CategoryRuleCreate, session: Session) ->
     return _rule_read(rule, active=True)
 
 
-@router.get("/category-rules", response_model=list[CategoryRuleRead])
+@rules_router.get("/category-rules", response_model=list[CategoryRuleRead])
 async def list_category_rules(session: Session) -> list[CategoryRuleRead]:
     """Lists all rules in the order they are tried, strongest first.
 
@@ -502,7 +515,7 @@ async def list_category_rules(session: Session) -> list[CategoryRuleRead]:
     ]
 
 
-@router.delete("/category-rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
+@rules_router.delete("/category-rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_category_rule(rule_id: IdPath, session: Session) -> Response:
     """Deletes a rule. Transactions it already categorized keep their category."""
     rule = await session.get(CategoryRule, rule_id)
@@ -513,7 +526,7 @@ async def delete_category_rule(rule_id: IdPath, session: Session) -> Response:
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.post("/category-rules/apply", response_model=RulesApplied)
+@rules_router.post("/category-rules/apply", response_model=RulesApplied)
 async def apply_category_rules(session: Session) -> RulesApplied:
     """Runs every rule over the uncategorized transactions."""
     categorized = await apply_rules(session)
@@ -521,7 +534,7 @@ async def apply_category_rules(session: Session) -> RulesApplied:
     return RulesApplied(categorized=categorized)
 
 
-@router.post("/household-members", response_model=HouseholdMemberRead, status_code=201)
+@household_router.post("/household-members", response_model=HouseholdMemberRead, status_code=201)
 async def create_household_member(
     payload: HouseholdMemberCreate, session: Session
 ) -> HouseholdMember:
@@ -537,14 +550,14 @@ async def create_household_member(
     return member
 
 
-@router.get("/household-members", response_model=list[HouseholdMemberRead])
+@household_router.get("/household-members", response_model=list[HouseholdMemberRead])
 async def list_household_members(session: Session) -> Sequence[HouseholdMember]:
     """Lists all household members, alphabetically."""
     result = await session.scalars(select(HouseholdMember).order_by(HouseholdMember.name))
     return result.all()
 
 
-@router.post("/accounts/{account_id}/cards", response_model=CardCreated, status_code=201)
+@cards_router.post("/accounts/{account_id}/cards", response_model=CardCreated, status_code=201)
 async def create_card(account_id: IdPath, payload: CardCreate, session: Session) -> CardCreated:
     """Adds a card to an account and links the rows already imported with its identifier."""
     if await session.get(Account, account_id) is None:
@@ -581,7 +594,7 @@ async def create_card(account_id: IdPath, payload: CardCreate, session: Session)
     return created
 
 
-@router.get("/accounts/{account_id}/cards", response_model=list[CardRead])
+@cards_router.get("/accounts/{account_id}/cards", response_model=list[CardRead])
 async def list_cards(account_id: IdPath, session: Session) -> Sequence[Card]:
     """Lists an account's cards by identifier. An unknown account is a 404."""
     if await session.get(Account, account_id) is None:
@@ -593,7 +606,6 @@ async def list_cards(account_id: IdPath, session: Session) -> Sequence[Card]:
 
 
 TRANSACTION_CREATE_ERRORS: dict[int | str, dict[str, Any]] = {
-    status.HTTP_400_BAD_REQUEST: {"description": "Unknown account_id or category_id"},
     status.HTTP_409_CONFLICT: {
         "description": "The transaction already exists, the category is deactivated, or "
         "another request holds the row"
@@ -604,7 +616,7 @@ TRANSACTION_CREATE_ERRORS: dict[int | str, dict[str, Any]] = {
 }
 
 
-@router.post(
+@transactions_router.post(
     "/transactions",
     response_model=TransactionRead,
     status_code=201,
@@ -682,7 +694,9 @@ async def create_transaction(
     return created
 
 
-@router.patch("/transactions/{transaction_id}/category", response_model=TransactionCategorized)
+@transactions_router.patch(
+    "/transactions/{transaction_id}/category", response_model=TransactionCategorized
+)
 async def categorize_transaction(
     transaction_id: IdPath, payload: TransactionCategorize, session: Session
 ) -> TransactionCategorized:
@@ -736,7 +750,7 @@ async def categorize_transaction(
     )
 
 
-@router.post("/transactions/categorize", response_model=BulkCategorized)
+@transactions_router.post("/transactions/categorize", response_model=BulkCategorized)
 async def categorize_transactions(payload: BulkCategorize, session: Session) -> BulkCategorized:
     """Sets or clears one category on many transactions, all or nothing.
 
@@ -837,7 +851,7 @@ SPLIT_ERRORS: dict[int | str, dict[str, Any]] = {
 }
 
 
-@router.get(
+@splits_router.get(
     "/transactions/{transaction_id}/splits",
     response_model=TransactionSplitsRead,
     responses={status.HTTP_404_NOT_FOUND: SPLIT_ERRORS[status.HTTP_404_NOT_FOUND]},
@@ -850,7 +864,7 @@ async def get_splits(transaction_id: IdPath, session: Session) -> TransactionSpl
     return await read_all(session, transaction)
 
 
-@router.post(
+@splits_router.post(
     "/transactions/{transaction_id}/splits",
     response_model=TransactionSplitsRead,
     status_code=status.HTTP_201_CREATED,
@@ -892,7 +906,7 @@ async def carve_split(
     return answer
 
 
-@router.patch(
+@splits_router.patch(
     "/transactions/{transaction_id}/splits/{split_id}",
     response_model=TransactionSplitsRead,
     responses=SPLIT_ERRORS,
@@ -941,7 +955,7 @@ async def edit_split(
     return answer
 
 
-@router.delete(
+@splits_router.delete(
     "/transactions/{transaction_id}/splits/{split_id}",
     response_model=TransactionSplitsRead,
     responses=SPLIT_ERRORS,
@@ -988,20 +1002,20 @@ MATCH_ERRORS: dict[int | str, dict[str, Any]] = {
 }
 
 
-@router.post(
+@transfers_router.post(
     "/transfer-matches",
     response_model=TransferMatchRead,
     status_code=status.HTTP_201_CREATED,
     responses={
         **MATCH_ERRORS,
         status.HTTP_201_CREATED: {
-            "description": "Matched; `Location` is the match, as `/transfer-matches/{id}`",
+            "description": "Matched; `Location` is the match, as `/v1/transfer-matches/{id}`",
             "headers": {"Location": {"schema": {"type": "string"}}},
         },
     },
 )
 async def match_transfer(
-    payload: TransferMatchCreate, response: Response, session: Session
+    request: Request, payload: TransferMatchCreate, response: Response, session: Session
 ) -> TransferMatchRead:
     """Matches an outflow and an inflow in different accounts as one transfer.
 
@@ -1012,11 +1026,13 @@ async def match_transfer(
     match = await create_match(session, payload)
     answer = await read_match(session, match)
     await session.commit()
-    response.headers["Location"] = f"/transfer-matches/{answer.id}"
+    response.headers["Location"] = request.app.url_path_for(
+        "read_transfer_match", match_id=answer.id
+    )
     return answer
 
 
-@router.get("/transfer-matches", response_model=TransferMatchPage)
+@transfers_router.get("/transfer-matches", response_model=TransferMatchPage)
 async def list_transfer_matches(
     session: Session,
     transaction_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
@@ -1058,7 +1074,7 @@ async def list_transfer_matches(
     }
 
 
-@router.get("/transfer-matches/{match_id}", response_model=TransferMatchRead)
+@transfers_router.get("/transfer-matches/{match_id}", response_model=TransferMatchRead)
 async def read_transfer_match(match_id: IdPath, session: Session) -> TransferMatchRead:
     """Reads one transfer match with its two amounts and its gap."""
     match = await session.get(TransferMatch, match_id)
@@ -1067,7 +1083,7 @@ async def read_transfer_match(match_id: IdPath, session: Session) -> TransferMat
     return await read_match(session, match)
 
 
-@router.delete(
+@transfers_router.delete(
     "/transfer-matches/{match_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     response_model=None,
@@ -1080,7 +1096,7 @@ async def unmatch_transfer(match_id: IdPath, session: Session) -> Response:
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.get("/transactions", response_model=TransactionPage)
+@transactions_router.get("/transactions", response_model=TransactionPage)
 async def list_transactions(
     session: Session,
     account_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
@@ -1140,7 +1156,7 @@ async def list_transactions(
     }
 
 
-@router.post("/budget-periods", response_model=BudgetPeriodDetail, status_code=201)
+@budget_router.post("/budget-periods", response_model=BudgetPeriodDetail, status_code=201)
 async def create_budget_period(payload: BudgetPeriodCreate, session: Session) -> BudgetPeriodDetail:
     """Creates a planned budget period, pre-filled from the last month that had allocations.
 
@@ -1168,7 +1184,7 @@ async def create_budget_period(payload: BudgetPeriodCreate, session: Session) ->
     return detail
 
 
-@router.get("/budget-periods", response_model=list[BudgetPeriodRead])
+@budget_router.get("/budget-periods", response_model=list[BudgetPeriodRead])
 async def list_budget_periods(session: Session) -> Sequence[BudgetPeriod]:
     """Lists every budget period, earliest month first."""
     result = await session.scalars(
@@ -1177,13 +1193,13 @@ async def list_budget_periods(session: Session) -> Sequence[BudgetPeriod]:
     return result.all()
 
 
-@router.get("/budget-periods/{period}", response_model=BudgetPeriodDetail)
+@budget_router.get("/budget-periods/{period}", response_model=BudgetPeriodDetail)
 async def read_budget_period(period: PeriodPath, session: Session) -> BudgetPeriodDetail:
     """Reads a period with its allocations, their total and whether it balances."""
     return await read_period(session, await get_period(session, period))
 
 
-@router.patch("/budget-periods/{period}", response_model=BudgetPeriodDetail)
+@budget_router.patch("/budget-periods/{period}", response_model=BudgetPeriodDetail)
 async def update_budget_period(
     period: PeriodPath, payload: BudgetPeriodUpdate, session: Session
 ) -> BudgetPeriodDetail:
@@ -1198,7 +1214,7 @@ async def update_budget_period(
     return detail
 
 
-@router.delete("/budget-periods/{period}", status_code=status.HTTP_204_NO_CONTENT)
+@budget_router.delete("/budget-periods/{period}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_budget_period(period: PeriodPath, session: Session) -> Response:
     """Deletes a planned period and its allocations; an active or closed one is a 409."""
     found = await get_period(session, period, lock=True)
@@ -1212,7 +1228,9 @@ async def delete_budget_period(period: PeriodPath, session: Session) -> Response
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.put("/budget-periods/{period}/allocations/{category_id}", response_model=AllocationRead)
+@budget_router.put(
+    "/budget-periods/{period}/allocations/{category_id}", response_model=AllocationRead
+)
 async def put_allocation(
     period: PeriodPath, category_id: IdPath, payload: AllocationSet, session: Session
 ) -> AllocationRead:
@@ -1222,7 +1240,7 @@ async def put_allocation(
     return allocation
 
 
-@router.delete(
+@budget_router.delete(
     "/budget-periods/{period}/allocations/{category_id}",
     status_code=status.HTTP_204_NO_CONTENT,
 )
@@ -1233,7 +1251,7 @@ async def delete_allocation(period: PeriodPath, category_id: IdPath, session: Se
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.post("/budget-periods/{period}/activate", response_model=BudgetPeriodActivated)
+@budget_router.post("/budget-periods/{period}/activate", response_model=BudgetPeriodActivated)
 async def activate_budget_period(period: PeriodPath, session: Session) -> BudgetPeriodActivated:
     """Activates a balanced planned period and closes every earlier unclosed one."""
     activated = await activate_period(session, period)
@@ -1241,7 +1259,24 @@ async def activate_budget_period(period: PeriodPath, session: Session) -> Budget
     return activated
 
 
-@router.get("/budget-periods/{period}/status", response_model=BudgetStatus)
+@budget_router.get("/budget-periods/{period}/status", response_model=BudgetStatus)
 async def read_budget_status(period: PeriodPath, session: Session) -> BudgetStatus:
     """Reports a month's envelopes, income, uncategorized rows and whether it balances."""
     return await period_status(session, period)
+
+
+for area_router in (
+    accounts_router,
+    imports_router,
+    categories_router,
+    rules_router,
+    household_router,
+    cards_router,
+    transactions_router,
+    splits_router,
+    transfers_router,
+    budget_router,
+):
+    v1.include_router(area_router)
+
+app.include_router(v1)

@@ -521,7 +521,7 @@ async def test_import_while_account_is_locked_requeues_the_job_without_a_failure
     async with engine.connect() as other:
         await other.execute(select(func.pg_advisory_xact_lock(account_id)))
         response = await client.post(
-            f"/accounts/{account_id}/import", files=_csv_upload(TWO_ROWS), headers=AUTH
+            f"/accounts/{account_id}/imports", files=_csv_upload(TWO_ROWS), headers=AUTH
         )
         assert response.status_code == 202
         job_id = response.json()["id"]
@@ -582,7 +582,7 @@ async def test_import_records_a_batch(client: AsyncClient, session: AsyncSession
 async def test_import_unknown_account_is_404(client: AsyncClient) -> None:
     """Importing into an account that does not exist is a 404, not a 500."""
     response = await client.post(
-        "/accounts/999999/import",
+        "/accounts/999999/imports",
         files=_csv_upload(TWO_ROWS),
         headers=AUTH,
     )

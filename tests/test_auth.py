@@ -16,7 +16,7 @@ async def probe() -> dict[str, str]:
     return {"status": "protected"}
 
 
-app.include_router(probe_router)
+app.include_router(probe_router, prefix="/v1")
 
 
 async def test_missing_token_is_401(client: AsyncClient) -> None:

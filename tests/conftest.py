@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 
 import pytest
 from alembic.config import Config
@@ -17,15 +18,40 @@ from app.main import app
 from tests.real_commits import RealDb
 
 
+@dataclass
+class Clients:
+    """The API client, whose base URL ends in `/v1`, and a root client for `/health` and for
+    following a `Location`, which is a path from the API origin."""
+
+    api: AsyncClient
+    root: AsyncClient
+
+
 @fixture
-async def client(session: AsyncSession) -> AsyncGenerator[AsyncClient]:
-    """Yields an HTTP client whose endpoints share the test's session."""
+async def clients(session: AsyncSession) -> AsyncGenerator[Clients]:
+    """Yields both clients, sharing the test's session through one `get_session` override."""
     app.dependency_overrides[get_session] = lambda: session
+    transport = ASGITransport(app=app)
     try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            yield ac
+        async with (
+            AsyncClient(transport=transport, base_url="http://test/v1") as api,
+            AsyncClient(transport=transport, base_url="http://test") as root,
+        ):
+            yield Clients(api=api, root=root)
     finally:
         app.dependency_overrides.clear()
+
+
+@fixture
+async def client(clients: Clients) -> AsyncClient:
+    """The API client: paths are relative to `/v1`."""
+    return clients.api
+
+
+@fixture
+async def root_client(clients: Clients) -> AsyncClient:
+    """A client at the API origin, for `/health` and for following `Location` headers."""
+    return clients.root
 
 
 @fixture(scope="session")

@@ -112,7 +112,7 @@ async def test_csv_import_into_an_ics_account_is_422(
     account = await make_account(session, bank_name=BankName.ICS)
 
     response = await client.post(
-        f"/accounts/{account.id}/import",
+        f"/accounts/{account.id}/imports",
         files={"file": ("export.csv", b"anything", "text/csv")},
         headers=AUTH,
     )

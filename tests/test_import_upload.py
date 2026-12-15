@@ -31,7 +31,7 @@ from tests.test_worker import start, succeeded, until
 async def post(client: AsyncClient, account_id: int, lines: list[str] = TWO_ROWS) -> Response:
     """Uploads CSV lines without running anything."""
     return await client.post(
-        f"/accounts/{account_id}/import", files=csv_upload(lines), headers=AUTH
+        f"/accounts/{account_id}/imports", files=csv_upload(lines), headers=AUTH
     )
 
 
@@ -43,17 +43,19 @@ async def job_count(session: AsyncSession) -> int:
 
 
 async def test_a_new_file_is_accepted_with_a_queued_job_and_a_location(
-    client: AsyncClient, session: AsyncSession
+    client: AsyncClient, root_client: AsyncClient, session: AsyncSession
 ) -> None:
     account = await make_account(session)
 
     response = await client.post(
-        f"/accounts/{account.id}/import", files=csv_upload(TWO_ROWS, "april.csv"), headers=AUTH
+        f"/accounts/{account.id}/imports", files=csv_upload(TWO_ROWS, "april.csv"), headers=AUTH
     )
 
     assert response.status_code == 202
     body = response.json()
-    assert response.headers["Location"] == f"/import-jobs/{body['id']}"
+    assert response.headers["Location"] == f"/v1/import-jobs/{body['id']}"
+    followed = await root_client.get(response.headers["Location"], headers=AUTH)
+    assert (followed.status_code, followed.json()["id"]) == (200, body["id"])
     assert body == {
         "id": body["id"],
         "account_id": account.id,
@@ -201,7 +203,7 @@ async def test_two_uploads_for_one_account_import_in_order_even_when_the_first_i
 
 
 async def test_the_upload_needs_the_token(client: AsyncClient) -> None:
-    response = await client.post("/accounts/1/import", files=csv_upload(TWO_ROWS))
+    response = await client.post("/accounts/1/imports", files=csv_upload(TWO_ROWS))
 
     assert response.status_code == 401
 
@@ -244,7 +246,7 @@ async def test_undecodable_bytes_are_422_and_make_no_job(
     account = await make_account(session)
 
     response = await client.post(
-        f"/accounts/{account.id}/import",
+        f"/accounts/{account.id}/imports",
         files=bytes_upload(csv_bytes([HEADER, BEA_LINE]) + b"\x81"),
         headers=AUTH,
     )
@@ -319,7 +321,7 @@ async def test_a_file_whose_job_keeps_finishing_is_a_409_asking_for_a_retry(
 
 
 def test_the_openapi_document_lists_200_and_202_with_the_location_header() -> None:
-    operation = app.openapi()["paths"]["/accounts/{account_id}/import"]["post"]
+    operation = app.openapi()["paths"]["/v1/accounts/{account_id}/imports"]["post"]
     responses = operation["responses"]
 
     assert {"200", "202"} <= set(responses)
@@ -340,14 +342,15 @@ async def test_an_upload_over_the_real_engine_is_imported_by_a_running_worker(
     start(real, worker)
     await asyncio.wait_for(worker.idle.wait(), 5)
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test/v1") as client:
         response = await client.post(
-            f"/accounts/{account_id}/import", files=csv_upload(TWO_ROWS), headers=AUTH
+            f"/accounts/{account_id}/imports", files=csv_upload(TWO_ROWS), headers=AUTH
         )
         assert response.status_code == 202
         job_id = response.json()["id"]
         await until(lambda: succeeded(real, job_id), 5)
-        body = (await client.get(response.headers["Location"], headers=AUTH)).json()
+        location = response.headers["Location"].removeprefix("/v1")
+        body = (await client.get(location, headers=AUTH)).json()
 
     assert body["status"] == "succeeded"
     assert body["result"]["inserted"] == 2

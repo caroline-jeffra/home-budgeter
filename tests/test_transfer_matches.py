@@ -63,7 +63,7 @@ async def _splits(session: AsyncSession, row: Transaction) -> list[tuple[int | N
 
 
 async def test_an_exact_match_is_201_with_a_location_and_no_gap(
-    client: AsyncClient, session: AsyncSession
+    client: AsyncClient, root_client: AsyncClient, session: AsyncSession
 ) -> None:
     source, destination = await _pair(session)
 
@@ -71,7 +71,9 @@ async def test_an_exact_match_is_201_with_a_location_and_no_gap(
 
     assert response.status_code == 201
     body = response.json()
-    assert response.headers["Location"] == f"/transfer-matches/{body['id']}"
+    assert response.headers["Location"] == f"/v1/transfer-matches/{body['id']}"
+    followed = await root_client.get(response.headers["Location"], headers=AUTH)
+    assert (followed.status_code, followed.json()) == (200, body)
     assert body == {
         "id": body["id"],
         "source_id": source.id,

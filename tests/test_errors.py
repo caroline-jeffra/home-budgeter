@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from typing import Annotated, cast
 
 import pytest
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query
 from httpx import ASGITransport, AsyncClient
 from pydantic import BaseModel, field_validator
 from sqlalchemy.exc import OperationalError
@@ -87,7 +87,7 @@ async def validates(
     return None
 
 
-app.include_router(probes, dependencies=[Depends(get_session)])
+app.include_router(probes, prefix="/v1")
 
 
 @pytest.fixture(autouse=True)
@@ -102,7 +102,7 @@ async def quiet_client(session: AsyncSession) -> AsyncGenerator[AsyncClient]:
     app.dependency_overrides[get_session] = lambda: session
     transport = ASGITransport(app=app, raise_app_exceptions=False)
     try:
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        async with AsyncClient(transport=transport, base_url="http://test/v1") as ac:
             yield ac
     finally:
         app.dependency_overrides.clear()
@@ -155,8 +155,17 @@ async def test_an_unknown_path_is_route_not_found_and_a_missing_entity_is_not_fo
     assert details_of(unknown) is None
 
 
-async def test_a_405_keeps_its_allow_header(client: AsyncClient) -> None:
-    response = await client.post("/health", headers=AUTH)
+async def test_an_unversioned_path_is_route_not_found(root_client: AsyncClient) -> None:
+    for path in ("/accounts", "/transactions", "/import-jobs", "/accounts/1/import"):
+        response = await root_client.get(path, headers=AUTH)
+
+        assert (response.status_code, error_of(response).code) == (404, "route_not_found"), path
+    old_upload = await root_client.post("/accounts/1/import", headers=AUTH)
+    assert (old_upload.status_code, error_of(old_upload).code) == (404, "route_not_found")
+
+
+async def test_a_405_keeps_its_allow_header(root_client: AsyncClient) -> None:
+    response = await root_client.post("/health", headers=AUTH)
 
     assert (response.status_code, error_of(response).code) == (405, "method_not_allowed")
     assert "GET" in response.headers["allow"]

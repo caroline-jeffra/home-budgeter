@@ -180,7 +180,7 @@ async def test_concurrent_posts_with_one_key_create_one_transaction(committed: N
         account = await make_account(setup)
         await setup.commit()
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test/v1") as ac:
         responses = await asyncio.gather(
             *(
                 ac.post("/transactions", json=_body(account.id), headers=_keyed("k-1"))
