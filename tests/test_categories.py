@@ -15,6 +15,7 @@ from tests.factories import (
     make_split,
     make_transaction,
 )
+from tests.time_helpers import ARCHIVED, utc
 
 AUTH = {"Authorization": f"Bearer {settings.api_token}"}
 
@@ -55,7 +56,7 @@ async def test_the_list_hides_a_deactivated_category_by_default(
     client: AsyncClient, session: AsyncSession
 ) -> None:
     await make_category(session, name="Active")
-    await make_category(session, name="Retired", archived_at=datetime(2026, 5, 1, 9, 30))
+    await make_category(session, name="Retired", archived_at=ARCHIVED)
 
     listed = await client.get("/categories", headers=AUTH)
 
@@ -66,13 +67,13 @@ async def test_include_archived_lists_every_category_with_its_timestamp(
     client: AsyncClient, session: AsyncSession
 ) -> None:
     await make_category(session, name="Active")
-    await make_category(session, name="Retired", archived_at=datetime(2026, 5, 1, 9, 30))
+    await make_category(session, name="Retired", archived_at=ARCHIVED)
 
     listed = await client.get("/categories?include_archived=true", headers=AUTH)
 
-    assert [(c["name"], c["archived_at"]) for c in listed.json()] == [
+    assert [(c["name"], utc(c["archived_at"])) for c in listed.json()] == [
         ("Active", None),
-        ("Retired", "2026-05-01T09:30:00"),
+        ("Retired", ARCHIVED),
     ]
 
 
@@ -142,11 +143,11 @@ async def test_patch_archives_then_reactivates(client: AsyncClient, session: Asy
 async def test_archiving_again_keeps_the_original_timestamp(
     client: AsyncClient, session: AsyncSession
 ) -> None:
-    category = await make_category(session, archived_at=datetime(2026, 5, 1, 9, 30))
+    category = await make_category(session, archived_at=ARCHIVED)
 
     response = await _patch(client, category.id, {"archived": True})
 
-    assert response.json()["archived_at"] == "2026-05-01T09:30:00"
+    assert utc(response.json()["archived_at"]) == ARCHIVED
 
 
 async def test_a_duplicate_name_leaves_the_category_active(
@@ -165,14 +166,11 @@ async def test_a_duplicate_name_leaves_the_category_active(
 async def test_a_deactivated_category_can_be_renamed(
     client: AsyncClient, session: AsyncSession
 ) -> None:
-    category = await make_category(session, archived_at=datetime(2026, 5, 1, 9, 30))
+    category = await make_category(session, archived_at=ARCHIVED)
 
     response = await _patch(client, category.id, {"name": "Renamed"})
 
-    assert (response.json()["name"], response.json()["archived_at"]) == (
-        "Renamed",
-        "2026-05-01T09:30:00",
-    )
+    assert (response.json()["name"], utc(response.json()["archived_at"])) == ("Renamed", ARCHIVED)
 
 
 @pytest.mark.parametrize(
@@ -264,13 +262,13 @@ async def test_deleting_a_category_in_use_deactivates_it(
 async def test_deleting_a_deactivated_category_in_use_returns_it_unchanged(
     client: AsyncClient, session: AsyncSession
 ) -> None:
-    category = await make_category(session, archived_at=datetime(2026, 5, 1, 9, 30))
+    category = await make_category(session, archived_at=ARCHIVED)
     await make_transaction(session, category_id=category.id)
 
     response = await _delete(client, category.id)
 
     assert response.status_code == 200
-    assert response.json()["archived_at"] == "2026-05-01T09:30:00"
+    assert utc(response.json()["archived_at"]) == ARCHIVED
 
 
 async def test_deactivating_by_delete_keeps_the_transactions_category(
