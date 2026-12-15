@@ -4,12 +4,14 @@ Pure text, no PDF library. `render_lines` writes a model the way a statement's t
 reads, `expected_statement` says what parsing those lines must give back."""
 
 import random
+import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 
-from app.ics import Statement
+from app.ics import Check, Statement
 from app.ingest import ParsedRow
 
 PAGE_LINES = 40
@@ -367,7 +369,7 @@ def make_model(seed: int, shape: Shape = Shape.STANDARD) -> StatementModel:
     cards = tuple(str(digits) for digits in rng.sample(range(1000, 10_000), card_count))
     counts = [rng.randint(1, 8) for _ in cards]
     if shape is Shape.TWO_PAGE:
-        counts = [rng.randint(8, 11) for _ in cards]
+        counts = [rng.randint(11, 13) for _ in cards]
     if shape is Shape.EMPTY_CARD:
         counts[-1] = 0
     spendable = shape is not Shape.ZERO_SPEND
@@ -429,3 +431,152 @@ def model_for_seed(seed: int) -> StatementModel:
     """A statement whose shape cycles with the seed, so any run of seeds covers every shape."""
     shapes = list(Shape)
     return make_model(seed, shapes[seed % len(shapes)])
+
+
+# Mutators break a rendered statement in one way each. They work on the plain variant's lines.
+
+_ROW = re.compile(r"\d{2} \S+ \d{2} \S+ .+ (?P<euros>[\d.]+,\d{2}) (?P<side>Af|Bij)")
+_FOREIGN_LINE = re.compile(r".* [A-Z]{3} [\d.]+,\d{2} Af")
+_AMOUNT = re.compile(r"[\d.]+,\d{2}")
+_DATES_AT_START = re.compile(r"(?P<d1>\d{2} \S+) (?P<d2>\d{2} \S+?) (?=\D)")
+
+
+def _bump(euros: str) -> str:
+    """The same amount plus one euro."""
+    cents = int(euros.replace(".", "").replace(",", "")) + 100
+    return format_euros(cents)
+
+
+def _first_row(lines: Sequence[str], *, side: str, foreign: bool = False) -> int:
+    for index, line in enumerate(lines):
+        found = _ROW.fullmatch(line)
+        if found and found["side"] == side and bool(_FOREIGN_LINE.fullmatch(line)) == foreign:
+            return index
+    raise ValueError("the statement has no such row")
+
+
+def _summary_amount_rows(lines: Sequence[str]) -> list[int]:
+    return [n + 1 for n, line in enumerate(lines) if "Totaal nieuwe uitgaven" in line]
+
+
+def drop_row(lines: Sequence[str]) -> list[str]:
+    """Remove a plain purchase."""
+    at = _first_row(lines, side="Af")
+    return [*lines[:at], *lines[at + 1 :]]
+
+
+def change_amount(lines: Sequence[str]) -> list[str]:
+    """Add a euro to a plain purchase."""
+    at = _first_row(lines, side="Af")
+    found = _ROW.fullmatch(lines[at])
+    assert found is not None
+    changed = lines[at][: found.start("euros")] + _bump(found["euros"]) + " Af"
+    return [*lines[:at], changed, *lines[at + 1 :]]
+
+
+def change_payment(lines: Sequence[str]) -> list[str]:
+    """Add a euro to a payment row."""
+    at = _first_row(lines, side="Bij")
+    found = _ROW.fullmatch(lines[at])
+    assert found is not None
+    changed = lines[at][: found.start("euros")] + _bump(found["euros"]) + " Bij"
+    return [*lines[:at], changed, *lines[at + 1 :]]
+
+
+def _edit_summary_value(row: str, position: int, side_default: str) -> str:
+    """Add a euro to the `position`th value of a summary amount row."""
+    values = list(re.finditer(r"\u20ac ([\d.]+,\d{2})( Af| Bij)?", row))
+    value = values[position]
+    side = value[2] or side_default
+    replaced = f"\u20ac {_bump(value[1])}{side}"
+    return row[: value.start()] + replaced + row[value.end() :]
+
+
+def shift_previous_balance(lines: Sequence[str]) -> list[str]:
+    """Add a euro to the previous balance on every copy of the summary."""
+    out = list(lines)
+    for at in _summary_amount_rows(lines):
+        out[at] = _edit_summary_value(out[at], 0, " Bij")
+    return out
+
+
+def unequal_summary_copy(lines: Sequence[str]) -> list[str]:
+    """Add a euro to the spending on the last copy of the summary only."""
+    at = _summary_amount_rows(lines)[-1]
+    if at == _summary_amount_rows(lines)[0]:
+        raise ValueError("the statement has one summary")
+    out = list(lines)
+    out[at] = _edit_summary_value(out[at], 2, " Af")
+    return out
+
+
+def missing_summary(lines: Sequence[str]) -> list[str]:
+    """Remove every summary box."""
+    gone = {n for at in _summary_amount_rows(lines) for n in (at - 1, at)}
+    return [line for n, line in enumerate(lines) if n not in gone]
+
+
+def missing_header(lines: Sequence[str]) -> list[str]:
+    """Remove the label row above every statement date line."""
+    return [line for line in lines if not line.startswith("Datum Klant-nummer")]
+
+
+def bad_rate(lines: Sequence[str]) -> list[str]:
+    """Replace one exchange rate with one that does not match its row."""
+    at = next(n for n, line in enumerate(lines) if line.startswith("Wisselkoers "))
+    currency = lines[at].split()[1]
+    return [*lines[:at], f"Wisselkoers {currency} 9,9999", *lines[at + 1 :]]
+
+
+def orphan_rate(lines: Sequence[str]) -> list[str]:
+    """Add an exchange rate line after a plain purchase."""
+    at = _first_row(lines, side="Af")
+    return [*lines[: at + 1], "Wisselkoers USD 1,0000", *lines[at + 1 :]]
+
+
+def missing_rate(lines: Sequence[str]) -> list[str]:
+    """Remove one exchange rate line."""
+    at = next(n for n, line in enumerate(lines) if line.startswith("Wisselkoers "))
+    return [*lines[:at], *lines[at + 1 :]]
+
+
+def unrecognized_line(lines: Sequence[str]) -> list[str]:
+    """Add a line that ends in an amount and `Af` but has no dates."""
+    at = next(n for n, line in enumerate(lines) if line == HOLDER)
+    return [*lines[: at + 1], "Onbekende regel zonder datums 12,00 Af", *lines[at + 1 :]]
+
+
+def booked_before_transacted(lines: Sequence[str]) -> list[str]:
+    """Swap the two dates of a row whose dates differ."""
+    for at, line in enumerate(lines):
+        found = _ROW.fullmatch(line)
+        dates = _DATES_AT_START.match(line)
+        if found and dates and dates["d1"] != dates["d2"]:
+            swapped = f"{dates['d2']} {dates['d1']} {line[dates.end() :]}"
+            return [*lines[:at], swapped, *lines[at + 1 :]]
+    raise ValueError("no row has two different dates")
+
+
+def impossible_date(lines: Sequence[str]) -> list[str]:
+    """Give a row a purchase date that does not exist."""
+    at = _first_row(lines, side="Af")
+    _, _, rest = lines[at].split(" ", 2)
+    return [*lines[:at], f"31 feb. {rest}", *lines[at + 1 :]]
+
+
+MUTATORS: tuple[tuple[Callable[[Sequence[str]], list[str]], Check], ...] = (
+    (missing_header, Check.HEADER),
+    (missing_summary, Check.SUMMARY),
+    (unequal_summary_copy, Check.SUMMARY_REPEAT),
+    (orphan_rate, Check.FX_PAIRING),
+    (missing_rate, Check.FX_PAIRING),
+    (bad_rate, Check.FX_RATE),
+    (unrecognized_line, Check.UNRECOGNIZED_ROW),
+    (booked_before_transacted, Check.DATES),
+    (drop_row, Check.SPENDING),
+    (change_amount, Check.SPENDING),
+    (change_payment, Check.PAYMENTS),
+    (shift_previous_balance, Check.BALANCE),
+    (impossible_date, Check.UNREADABLE),
+)
+"""Each mutator with the check that must reject its output."""

@@ -7,6 +7,8 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
+from enum import StrEnum
 
 import pypdfium2 as pdfium
 
@@ -59,7 +61,40 @@ _FOREIGN_ROW = re.compile(
     rf"(?P<euros>{_EUROS}) (?P<side>Af)"
 )
 _PLAIN_ROW = re.compile(rf"{_DATES}(?P<description>.+?) (?P<euros>{_EUROS}) (?P<side>Af|Bij)")
+_ENDS_WITH_AMOUNT = re.compile(rf"{_EUROS} (?:Af|Bij)$")
 _CARRIED = re.compile(r"\bVORIG SALDO\b", re.IGNORECASE)
+
+
+class Check(StrEnum):
+    """The checks a statement must pass, in the order they are made."""
+
+    HEADER = "header"
+    SUMMARY = "summary"
+    SUMMARY_REPEAT = "summary_repeat"
+    FX_PAIRING = "fx_pairing"
+    FX_RATE = "fx_rate"
+    UNRECOGNIZED_ROW = "unrecognized_row"
+    DATES = "dates"
+    SPENDING = "spending"
+    PAYMENTS = "payments"
+    BALANCE = "balance"
+    UNREADABLE = "unreadable"
+
+
+class StatementFormatError(ValueError):
+    """A statement failed a check. It names the check and a line number, never statement text."""
+
+    def __init__(self, check: Check, line_no: int | None = None) -> None:
+        super().__init__(check.value, line_no)
+        self.check = check
+        self.line_no = line_no
+
+    def __str__(self) -> str:
+        where = "" if self.line_no is None else f" at line {self.line_no}"
+        return f"{self.check.value}{where}"
+
+    def __repr__(self) -> str:
+        return f"StatementFormatError({self.check.value!r}, {self.line_no!r})"
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,7 +115,16 @@ class Statement:
 
 
 def extract_lines(pdf: bytes) -> list[str]:
-    """One entry per non-blank text line of the PDF, in page order, otherwise unchanged."""
+    """One entry per non-blank text line of the PDF, in page order, otherwise unchanged.
+
+    Raises `StatementFormatError(Check.UNREADABLE)` for bytes pdfium cannot read."""
+    try:
+        return _extract_lines(pdf)
+    except pdfium.PdfiumError:
+        raise StatementFormatError(Check.UNREADABLE) from None
+
+
+def _extract_lines(pdf: bytes) -> list[str]:
     document = pdfium.PdfDocument(pdf)
     try:
         lines: list[str] = []
@@ -142,53 +186,128 @@ def _month(name: str) -> int:
     return _MONTH_NUMBERS[name[:3].lower()]
 
 
+@dataclass
+class _Cursor:
+    """The line being read, so a failure of any kind can say where."""
+
+    line_no: int | None = None
+
+
+@dataclass
+class _Foreign:
+    line_no: int
+    foreign_cents: int
+    euros_cents: int
+    currency: str
+    rate: Decimal | None = None
+
+
 def parse_statement(lines: Sequence[str]) -> Statement:
-    """Parse the text lines of one ICS statement into its totals and rows."""
+    """Parse the text lines of one ICS statement into its totals and rows.
+
+    Raises only `StatementFormatError`, which carries a check name and a line number."""
+    cursor = _Cursor()
+    try:
+        return _parse(lines, cursor)
+    except StatementFormatError:
+        raise
+    except Exception:
+        raise StatementFormatError(Check.UNREADABLE, cursor.line_no) from None
+
+
+def _parse(lines: Sequence[str], cursor: _Cursor) -> Statement:
     text = [_normalize(line) for line in lines]
-    header = _find_header(text)
-    statement_date = header[0]
-    summary = _find_summary(text)
+    statement_date, volgnummer = _find_header(text)
+    previous, payments, spending, new = _find_summary(text)
 
     rows: list[ParsedRow] = []
     cards: list[str] = []
+    foreign_rows: list[_Foreign] = []
+    pending: _Foreign | None = None
+    pairing_failure: int | None = None
+    unrecognized: int | None = None
     carried = 0
     card: str | None = None
     for index, line in enumerate(text):
-        line_no = index + 1
-        if not line or _SUMMARY_ROW.fullmatch(line) or len(_SIDED_VALUE.findall(line)) >= 2:
+        line_no = cursor.line_no = index + 1
+        if not line:
+            continue
+        found_rate = _RATE.fullmatch(line)
+        if pending is not None and found_rate is None:
+            pairing_failure = pairing_failure or pending.line_no
+            pending = None
+        if _SUMMARY_ROW.fullmatch(line) or len(_SIDED_VALUE.findall(line)) >= 2:
+            continue
+        if found_rate:
+            if pending is None or pending.currency != found_rate["currency"]:
+                pairing_failure = pairing_failure or line_no
+            else:
+                pending.rate = Decimal(found_rate["rate"].replace(",", "."))
+            pending = None
             continue
         if found := _CARD.fullmatch(line):
             card = found["last4"]
             cards.append(card)
             continue
-        if _RATE.fullmatch(line):
-            continue
-        row = _FOREIGN_ROW.fullmatch(line) or _PLAIN_ROW.fullmatch(line)
+        foreign = _FOREIGN_ROW.fullmatch(line)
+        row = foreign or _PLAIN_ROW.fullmatch(line)
         if row is None:
+            if _ENDS_WITH_AMOUNT.search(line):
+                unrecognized = unrecognized or line_no
             continue
         amount = _cents(row["euros"]) * (-1 if row["side"] == "Af" else 1)
+        if foreign:
+            pending = _Foreign(
+                line_no, _cents(row["foreign"]), _cents(row["euros"]), row["currency"]
+            )
+            foreign_rows.append(pending)
         if _CARRIED.search(row["description"]):
             carried += amount
-            continue
-        rows.append(
-            ParsedRow(
-                booked_on=_resolve_date(int(row["day2"]), _month(row["month2"]), statement_date),
-                amount_cents=amount,
-                balance_after_cents=None,
-                description=row["description"],
-                raw_description=row["description"],
-                balance_before_cents=None,
-                line_no=line_no,
-                transacted_on=_resolve_date(
-                    int(row["day1"]), _month(row["month1"]), statement_date
-                ),
-                card_identifier=card,
+        else:
+            rows.append(
+                ParsedRow(
+                    booked_on=_resolve_date(
+                        int(row["day2"]), _month(row["month2"]), statement_date
+                    ),
+                    amount_cents=amount,
+                    balance_after_cents=None,
+                    description=row["description"],
+                    raw_description=row["description"],
+                    balance_before_cents=None,
+                    line_no=line_no,
+                    transacted_on=_resolve_date(
+                        int(row["day1"]), _month(row["month1"]), statement_date
+                    ),
+                    card_identifier=card,
+                )
             )
-        )
-    previous, payments, spending, new = summary
+    cursor.line_no = None
+    if pending is not None:
+        pairing_failure = pairing_failure or pending.line_no
+    if pairing_failure is not None:
+        raise StatementFormatError(Check.FX_PAIRING, pairing_failure)
+    for item in foreign_rows:
+        if item.rate is None or item.rate <= 0:
+            raise StatementFormatError(Check.FX_RATE, item.line_no)
+        if abs(Decimal(item.foreign_cents) / item.rate - item.euros_cents) > 1:
+            raise StatementFormatError(Check.FX_RATE, item.line_no)
+    if unrecognized is not None:
+        raise StatementFormatError(Check.UNRECOGNIZED_ROW, unrecognized)
+    for parsed in rows:
+        # A refund can carry an old purchase date, so the gap has no upper limit.
+        if parsed.transacted_on is None or not (
+            parsed.transacted_on <= parsed.booked_on <= statement_date
+        ):
+            raise StatementFormatError(Check.DATES, parsed.line_no)
+    if sum(-row.amount_cents for row in rows if row.amount_cents < 0) != spending:
+        raise StatementFormatError(Check.SPENDING)
+    if sum(row.amount_cents for row in rows if row.amount_cents > 0) + carried != payments:
+        raise StatementFormatError(Check.PAYMENTS)
+    if previous + payments - spending != new:
+        raise StatementFormatError(Check.BALANCE)
     return Statement(
         statement_date=statement_date,
-        volgnummer=header[1],
+        volgnummer=volgnummer,
         cards=tuple(cards),
         previous_balance_cents=previous,
         payments_cents=payments,
@@ -200,15 +319,27 @@ def parse_statement(lines: Sequence[str]) -> Statement:
 
 
 def _find_header(text: list[str]) -> tuple[date, int]:
+    """The statement date and volgnummer, from the line after the first label row."""
     for index, line in enumerate(text[:-1]):
         if _HEADER_LABEL.search(line) and (found := _HEADER_VALUE.fullmatch(text[index + 1])):
             parsed = date(int(found["year"]), _month(found["month"]), int(found["day"]))
             return parsed, int(found["volgnummer"])
-    raise ValueError("no statement header")
+    raise StatementFormatError(Check.HEADER)
 
 
 def _find_summary(text: list[str]) -> tuple[int, int, int, int]:
-    for index, line in enumerate(text[:-1]):
-        if _SUMMARY_LABEL.search(line) and (found := _summary_values(text[index + 1])):
-            return found
-    raise ValueError("no summary box")
+    """The summary box's four amounts; every later copy must equal the first."""
+    first: tuple[int, int, int, int] | None = None
+    for index, line in enumerate(text):
+        if not _SUMMARY_LABEL.search(line):
+            continue
+        found = _summary_values(text[index + 1]) if index + 1 < len(text) else None
+        if first is None:
+            if found is None:
+                raise StatementFormatError(Check.SUMMARY, index + 1)
+            first = found
+        elif found != first:
+            raise StatementFormatError(Check.SUMMARY_REPEAT, index + 1)
+    if first is None:
+        raise StatementFormatError(Check.SUMMARY)
+    return first

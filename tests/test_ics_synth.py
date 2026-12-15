@@ -78,6 +78,12 @@ def test_a_two_page_statement_repeats_its_header_and_summary() -> None:
     assert sum(bool(re.search(r"\d van \d+$", line)) for line in lines) == len(labels)
 
 
+@pytest.mark.parametrize("seed", range(100))
+def test_a_two_page_shape_is_always_exactly_two_pages(seed: int) -> None:
+    lines = render_lines(make_model(seed, Shape.TWO_PAGE))
+    assert sum(line == FOOTER[-1] for line in lines) == 2
+
+
 def test_no_page_runs_past_its_capacity() -> None:
     lines = render_lines(make_model(1, Shape.TWO_PAGE))
     pages: list[list[str]] = [[]]
