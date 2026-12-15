@@ -290,10 +290,7 @@ def parse(lines: Iterable[str], profile: ImportProfile) -> Iterator[ParsedRow]:
             and row.balance_after_cents is not None
             and row.balance_before_cents + row.amount_cents != row.balance_after_cents
         ):
-            raise CsvFormatError(
-                f"line {lineno}: startsaldo {row.balance_before_cents} + amount "
-                f"{row.amount_cents} != endsaldo {row.balance_after_cents}"
-            )
+            raise CsvFormatError(f"line {lineno}: the balances do not add up (endsaldo)")
         yield row
 
 

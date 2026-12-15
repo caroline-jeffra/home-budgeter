@@ -89,6 +89,14 @@ def test_parse_rejects_a_broken_balance() -> None:
         list(parse([HEADER, broken], ABN_AMRO))
 
 
+def test_a_broken_balance_message_holds_none_of_the_files_amounts() -> None:
+    broken = BEA_LINE.replace("190.60", "190.61")
+    message = str(_parse_error(broken))
+    assert message == "line 2: the balances do not add up (endsaldo)"
+    for amount in ("19715", "-655", "19061", "197.15", "190.61", "6.55"):
+        assert amount not in message
+
+
 def _parse_error(line: str) -> CsvFormatError:
     with pytest.raises(CsvFormatError) as caught:
         list(parse([HEADER, line], ABN_AMRO))
