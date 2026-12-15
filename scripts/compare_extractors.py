@@ -58,6 +58,46 @@ KEYWORDS = [
     "Wisselkoers",
     "Uw Card met als laatste vier cijfers",
 ]
+# Printed boilerplate on the statement; shown verbatim in the label view only.
+LABEL_WORDS = {
+    "af",
+    "bij",
+    "bedrag",
+    "beschikbaar",
+    "bestedingslimiet",
+    "betalen",
+    "betaling",
+    "betalingen",
+    "card",
+    "datum",
+    "eur",
+    "euro",
+    "incasso",
+    "kredietlimiet",
+    "limiet",
+    "minimaal",
+    "minimum",
+    "nieuw",
+    "nieuwe",
+    "nummer",
+    "openstaand",
+    "overzicht",
+    "periode",
+    "per",
+    "saldo",
+    "te",
+    "tegoed",
+    "tot",
+    "totaal",
+    "uitgaven",
+    "uw",
+    "volgnummer",
+    "vorig",
+    "vorige",
+    "wordt",
+    "ontvangen",
+}
+LABEL_LINE = re.compile(r"(?i)tegoed|saldo|totaal|volgnummer|limiet|incasso|betalen")
 LIGATURES = "ﬀﬁﬂﬃﬄ"
 
 
@@ -65,16 +105,36 @@ def euros(text: str) -> Decimal:
     return Decimal(text.replace(".", "").replace(",", "."))
 
 
-def mask(line: str) -> str:
-    """Shape only: every letter run becomes `w`, every digit `9`; known keywords stay."""
+def mask(line: str, labels: bool = False) -> str:
+    """Shape only: every letter run becomes `w`, every digit `9`; known keywords stay.
+
+    With `labels`, the statement's printed boilerplate words (LABEL_WORDS) also stay.
+    """
     kept = line
     names = KEYWORDS + ["Af", "Bij"]
-    for n, kw in enumerate(names):
+    for n, kw in enumerate([] if labels else names):
         kept = re.sub(rf"\b{re.escape(kw)}\b", chr(0xE000 + n), kept)
     kept = re.sub(r"\d", "9", kept)
-    kept = re.sub(r"[^\W\d_]+", "w", kept)
+    kept = re.sub(
+        r"[^\W\d_]+", lambda m: m[0] if labels and m[0].lower() in LABEL_WORDS else "w", kept
+    )
     kept = re.sub("[\ue000-\ue0ff]", lambda m: f"<{names[ord(m[0]) - 0xE000].split()[0]}>", kept)
     return kept[:120]
+
+
+def label_view(pages: list[str], limit: int = 30) -> list[str]:
+    """Masked label lines plus the two lines after each, to show how labels meet amounts."""
+    lines = [ln for ln in "\n".join(pages).splitlines() if ln.strip()]
+    picked: list[int] = []
+    for n, ln in enumerate(lines):
+        if LABEL_LINE.search(ln):
+            picked.extend(k for k in range(n, min(n + 3, len(lines))) if k not in picked)
+    out: list[str] = []
+    for k, n in enumerate(picked[:limit]):
+        gap = k and n != picked[k - 1] + 1
+        out.append(("  ..." if gap else "") or "")
+        out.append(f"{n:4}  {mask(lines[n], labels=True).strip()}")
+    return [ln for ln in out if ln]
 
 
 def ex_pdfplumber(p: Path) -> list[str]:
@@ -240,6 +300,7 @@ def main() -> None:
     for i, pdf in enumerate(pdfs, 1):
         out.append(f"=== Statement {i}")
         fingerprints[i] = {}
+        label_lines: list[str] = ["(pdfplumber failed)"]
         for name, fn in CANDIDATES.items():
             t0 = time.perf_counter()
             try:
@@ -250,6 +311,8 @@ def main() -> None:
             except Exception as exc:  # noqa: BLE001 - report any extractor failure
                 r = Result(error=type(exc).__name__)
             r.seconds = time.perf_counter() - t0
+            if name == "pdfplumber" and not r.error:
+                label_lines = label_view(pages)
             if r.error:
                 out.append(f"  {name:18} ERROR {r.error}")
                 continue
@@ -267,6 +330,8 @@ def main() -> None:
                 out.append(f"  {'':18} missing keywords: {', '.join(r.keywords_missing)}")
             for shape in r.unmatched_amount_shapes:
                 out.append(f"  {'':18} unmatched: {shape}")
+        out.append("  label view (pdfplumber; line number, masked shape):")
+        out.extend(f"    {ln}" for ln in label_lines)
         groups: dict[tuple, list[str]] = {}
         for name, fp in fingerprints[i].items():
             groups.setdefault(fp, []).append(name)
