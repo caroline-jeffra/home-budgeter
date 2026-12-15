@@ -195,3 +195,43 @@ def test_month_spellings(line: str, booked: date) -> None:
     )
 
     assert statement.rows[0].booked_on == booked
+
+
+def _one_row_statement(statement: str, row: str) -> list[str]:
+    return [
+        "Datum Klant-nummer Volgnummer Pagina",
+        statement,
+        LABEL_TO_OWED,
+        "\u20ac 0,00 \u20ac 0,00 \u20ac 1,00 Af \u20ac 1,00 Af",
+        row,
+    ]
+
+
+def test_a_purchase_a_year_before_its_booking_gets_the_earlier_year() -> None:
+    # The purchase is after the booking in (month, day), so it fell in the year before.
+    statement = parse_statement(
+        _one_row_statement("10 maart 2025 12345678901 1 1 van 1", "25 mrt. 03 mrt. Webshop 1,00 Af")
+    )
+
+    assert statement.rows[0].transacted_on == date(2024, 3, 25)
+    assert statement.rows[0].booked_on == date(2025, 3, 3)
+
+
+def test_a_december_purchase_booked_in_january_on_a_january_statement() -> None:
+    statement = parse_statement(
+        _one_row_statement(
+            "10 januari 2027 12345678901 1 1 van 1", "30 dec. 02 jan. Webshop 1,00 Af"
+        )
+    )
+
+    assert statement.rows[0].transacted_on == date(2026, 12, 30)
+    assert statement.rows[0].booked_on == date(2027, 1, 2)
+
+
+def test_29_february_booked_in_march_of_a_leap_year() -> None:
+    statement = parse_statement(
+        _one_row_statement("10 maart 2028 12345678901 1 1 van 1", "29 feb. 01 mrt. Webshop 1,00 Af")
+    )
+
+    assert statement.rows[0].transacted_on == date(2028, 2, 29)
+    assert statement.rows[0].booked_on == date(2028, 3, 1)

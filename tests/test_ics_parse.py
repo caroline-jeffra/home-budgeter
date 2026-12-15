@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-from app.ics import _resolve_date, parse_statement
+from app.ics import _resolve_date, _resolve_transacted, parse_statement
 from app.ics_synth import (
     Shape,
     Variant,
@@ -48,3 +48,19 @@ def test_resolve_date_keeps_29_february_in_a_leap_year() -> None:
 def test_resolve_date_rejects_29_february_in_a_common_year() -> None:
     with pytest.raises(ValueError):
         _resolve_date(29, 2, date(2027, 3, 1))
+
+
+def test_resolve_transacted_is_relative_to_the_booking() -> None:
+    assert _resolve_transacted(25, 3, date(2025, 3, 3)) == date(2024, 3, 25)
+    assert _resolve_transacted(2, 3, date(2025, 3, 3)) == date(2025, 3, 2)
+    assert _resolve_transacted(3, 3, date(2025, 3, 3)) == date(2025, 3, 3)
+    assert _resolve_transacted(28, 12, date(2027, 1, 3)) == date(2026, 12, 28)
+
+
+def test_resolve_transacted_keeps_29_february_in_a_leap_year() -> None:
+    assert _resolve_transacted(29, 2, date(2028, 3, 1)) == date(2028, 2, 29)
+
+
+def test_resolve_transacted_rejects_29_february_before_a_common_year_booking() -> None:
+    with pytest.raises(ValueError):
+        _resolve_transacted(29, 2, date(2029, 3, 1))

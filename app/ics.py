@@ -161,6 +161,13 @@ def _resolve_date(day: int, month: int, statement_date: date) -> date:
     return date(year, month, day)
 
 
+def _resolve_transacted(day: int, month: int, booked_on: date) -> date:
+    """A purchase is on or before its booking: the booking's year, or the one before when
+    the purchase's month and day come after the booking's."""
+    year = booked_on.year - (1 if (month, day) > (booked_on.month, booked_on.day) else 0)
+    return date(year, month, day)
+
+
 def _summary_values(line: str) -> tuple[int, int, int, int] | None:
     """The four amounts of a summary amount row, balances signed, or None if it is not one."""
     if not _SUMMARY_ROW.fullmatch(line):
@@ -264,19 +271,18 @@ def _parse(lines: Sequence[str], cursor: _Cursor) -> Statement:
         if _CARRIED.search(row["description"]):
             carried += amount
         else:
+            booked_on = _resolve_date(int(row["day2"]), _month(row["month2"]), statement_date)
             rows.append(
                 ParsedRow(
-                    booked_on=_resolve_date(
-                        int(row["day2"]), _month(row["month2"]), statement_date
-                    ),
+                    booked_on=booked_on,
                     amount_cents=amount,
                     balance_after_cents=None,
                     description=row["description"],
                     raw_description=row["description"],
                     balance_before_cents=None,
                     line_no=line_no,
-                    transacted_on=_resolve_date(
-                        int(row["day1"]), _month(row["month1"]), statement_date
+                    transacted_on=_resolve_transacted(
+                        int(row["day1"]), _month(row["month1"]), booked_on
                     ),
                     card_identifier=card,
                 )

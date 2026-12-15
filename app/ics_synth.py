@@ -546,15 +546,18 @@ def unrecognized_line(lines: Sequence[str]) -> list[str]:
     return [*lines[: at + 1], "Onbekende regel zonder datums 12,00 Af", *lines[at + 1 :]]
 
 
-def booked_before_transacted(lines: Sequence[str]) -> list[str]:
-    """Swap the two dates of a row whose dates differ."""
-    for at, line in enumerate(lines):
-        found = _ROW.fullmatch(line)
-        dates = _DATES_AT_START.match(line)
-        if found and dates and dates["d1"] != dates["d2"]:
-            swapped = f"{dates['d2']} {dates['d1']} {line[dates.end() :]}"
-            return [*lines[:at], swapped, *lines[at + 1 :]]
-    raise ValueError("no row has two different dates")
+def booked_after_statement(lines: Sequence[str]) -> list[str]:
+    """Book a purchase on the day after the statement date. The parser resolves a purchase
+    date relative to its booking, so a booking past the statement is how dates go wrong."""
+    at = next(n for n, line in enumerate(lines) if line.startswith("Datum Klant-nummer")) + 1
+    day, month_word, *_ = lines[at].split()
+    month = MONTH_WORDS.index(month_word)
+    late = f"{int(day) + 1:02d} {MONTH_ABBREVIATIONS[month]}"
+    at = _first_row(lines, side="Af")
+    dates = _DATES_AT_START.match(lines[at])
+    assert dates is not None
+    changed = f"{dates['d1']} {late} {lines[at][dates.end() :]}"
+    return [*lines[:at], changed, *lines[at + 1 :]]
 
 
 def impossible_date(lines: Sequence[str]) -> list[str]:
@@ -572,7 +575,7 @@ MUTATORS: tuple[tuple[Callable[[Sequence[str]], list[str]], Check], ...] = (
     (missing_rate, Check.FX_PAIRING),
     (bad_rate, Check.FX_RATE),
     (unrecognized_line, Check.UNRECOGNIZED_ROW),
-    (booked_before_transacted, Check.DATES),
+    (booked_after_statement, Check.DATES),
     (drop_row, Check.SPENDING),
     (change_amount, Check.SPENDING),
     (change_payment, Check.PAYMENTS),
