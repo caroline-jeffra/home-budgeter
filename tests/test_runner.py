@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import INTERNAL_MESSAGE
 from app.importer import ImportRejected, import_csv
+from app.ingest import UnsupportedProfile
 from app.jobs import enqueue_import
 from app.models import BankName, ImportBatch, ImportJob, ImportJobStatus, Transaction
 from app.runner import RunOutcome, run_next
@@ -221,7 +222,7 @@ async def test_a_bank_that_exports_no_running_balance_fails_with_422(
     account_id = account.id
     importer = partial(
         import_csv,
-        rows_importer=raising(NotImplementedError("X exports no running balance; not built.")),
+        rows_importer=raising(UnsupportedProfile("X exports no running balance; not built.")),
     )
 
     outcome, job = await run_upload(session, account_id, csv_bytes(TWO_ROWS), importer=importer)
@@ -494,3 +495,23 @@ async def test_the_stored_raw_bytes_hash_matches_the_batch(session: AsyncSession
 
     batch = await session.get_one(ImportBatch, job.import_batch_id)
     assert batch.file_sha256 == hashlib.sha256(raw).hexdigest()
+
+
+async def test_a_stray_value_error_takes_the_retry_path_and_is_stored_as_internal(
+    session: AsyncSession,
+) -> None:
+    account = await make_account(session, bank_name="abn_amro")
+    account_id = account.id
+    importer = partial(import_csv, rows_importer=raising(ValueError("secret ALBERT HEIJN 1234")))
+
+    outcome, job = await run_upload(session, account_id, csv_bytes(TWO_ROWS), importer=importer)
+
+    assert outcome is RunOutcome.RETRIED
+    assert (job.status, job.failures) == (QUEUED, 1)
+    assert job.error == {
+        "status": 500,
+        "code": "internal",
+        "message": INTERNAL_MESSAGE,
+        "details": None,
+    }
+    assert await stored(session, account_id) == (0, 0)

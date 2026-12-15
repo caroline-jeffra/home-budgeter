@@ -18,6 +18,7 @@ from app.importer import import_csv
 from app.ingest import (
     ABN_AMRO,
     NOISE_WORDS,
+    CsvFormatError,
     ImportProfile,
     ImportSummary,
     ParsedRow,
@@ -84,12 +85,12 @@ def test_parse_records_line_no_and_opening_balance() -> None:
 def test_parse_rejects_a_broken_balance() -> None:
     """A row whose startsaldo + amount != endsaldo fails at parse time."""
     broken = BEA_LINE.replace("190.60", "190.61")
-    with pytest.raises(ValueError, match=r"line 2.*endsaldo"):
+    with pytest.raises(CsvFormatError, match=r"line 2.*endsaldo"):
         list(parse([HEADER, broken], ABN_AMRO))
 
 
-def _parse_error(line: str) -> ValueError:
-    with pytest.raises(ValueError) as caught:
+def _parse_error(line: str) -> CsvFormatError:
+    with pytest.raises(CsvFormatError) as caught:
         list(parse([HEADER, line], ABN_AMRO))
     return caught.value
 
@@ -146,20 +147,20 @@ def test_a_shifted_row_leaks_neither_the_description_nor_the_iban() -> None:
 
 def test_a_csv_error_becomes_a_parse_error() -> None:
     huge = "x" * 200_000
-    with pytest.raises(ValueError, match=r"^line 2: the file is not valid CSV$") as caught:
+    with pytest.raises(CsvFormatError, match=r"^line 2: the file is not valid CSV$") as caught:
         list(parse([HEADER, f"12345678,EUR,{huge}"], ABN_AMRO))
     assert caught.value.__context__ is None
 
 
 def test_parse_rejects_a_short_row() -> None:
-    with pytest.raises(ValueError, match="line 2"):
+    with pytest.raises(CsvFormatError, match="line 2"):
         list(parse([HEADER, "12345678,EUR,20260807"], ABN_AMRO))
 
 
 def test_parse_rejects_a_file_with_the_wrong_delimiter() -> None:
     """A semicolon export under a comma profile reads as one column, so the first row fails."""
     lines = [line.replace(",", ";") for line in [HEADER, TRTP_LINE]]
-    with pytest.raises(ValueError, match="line 2: expected at least 8 columns, got 1"):
+    with pytest.raises(CsvFormatError, match="line 2: expected at least 8 columns, got 1"):
         list(parse(lines, ABN_AMRO))
 
 
@@ -203,7 +204,7 @@ def test_parse_cents_reads_the_profile_format(profile: ImportProfile, raw: str, 
     ],
 )
 def test_parse_cents_rejects_a_foreign_format(profile: ImportProfile, raw: str) -> None:
-    with pytest.raises(ValueError, match=repr(raw)):
+    with pytest.raises(CsvFormatError, match=repr(raw)):
         parse_cents(raw, profile)
 
 
@@ -222,7 +223,7 @@ def test_parse_reads_a_dutch_style_row() -> None:
 def test_parse_reports_a_foreign_amount_with_its_line() -> None:
     """A dot-decimal export under a comma-decimal profile is a 422-able error, not a 100x amount."""
     line = "12345678;EUR;20260807;20260807;197.15;190.60;-6.55;Kiosk"
-    with pytest.raises(ValueError, match="line 2"):
+    with pytest.raises(CsvFormatError, match="line 2"):
         list(parse([HEADER.replace(",", ";"), line], DUTCH_STYLE))
 
 
@@ -765,3 +766,46 @@ async def test_every_imported_row_ends_with_one_split_matching_its_category(
         assert [(s.amount_cents, s.category_id) for s in splits] == [
             (row.amount_cents, row.category_id)
         ]
+
+
+@pytest.mark.parametrize(
+    ("replaced", "bad"),
+    [
+        ("-6.55", "-99999999999999999999.99"),  # past MAX_CENTS
+        ("-6.55", "-6.5x"),  # malformed
+        ("20260807", "20261345"),  # a calendar date that does not exist
+    ],
+    ids=["amount_past_max_cents", "malformed_amount", "bad_calendar_date"],
+)
+async def test_an_unreadable_value_is_a_422_csv_format_never_a_500(
+    client: AsyncClient, session: AsyncSession, replaced: str, bad: str
+) -> None:
+    account = await make_account(session, bank_name="abn_amro")
+    line = (
+        BEA_LINE.replace(replaced, bad, 1)
+        if replaced != "20260807"
+        else BEA_LINE.replace("20260807,20260807", f"{bad},20260807", 1)
+    )
+
+    response = await upload_and_run(
+        client, session, account.id, bytes_upload("\r\n".join([HEADER, line]).encode())
+    )
+
+    assert (response.status_code, error_of(response).code) == (422, "csv_format")
+    message = error_of(response).message
+    assert message.startswith("line 2, ")
+    for secret in ("99999999999999999999", "20261345", "6.5x"):
+        assert secret not in message
+
+
+def test_parse_cents_refuses_a_value_past_max_cents() -> None:
+    assert parse_cents("92233720368547758.07", ABN_AMRO) == 2**63 - 1
+    with pytest.raises(CsvFormatError):
+        parse_cents("92233720368547758.08", ABN_AMRO)
+    with pytest.raises(CsvFormatError):
+        parse_cents("-92233720368547758.08", ABN_AMRO)
+
+
+def test_a_calendar_date_that_does_not_exist_is_a_csv_format_error() -> None:
+    with pytest.raises(CsvFormatError):
+        ABN_AMRO.parse_date("20261345")

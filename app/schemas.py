@@ -14,7 +14,7 @@ from pydantic import (
 
 from app.continuity import ChainBreak
 from app.errors import ErrorCode, ErrorDetails
-from app.ingest import Disagreement
+from app.ingest import MAX_CENTS, Disagreement
 from app.models import (
     BankName,
     CategorizedBy,
@@ -25,7 +25,6 @@ from app.models import (
 )
 
 MAX_ID = 2**31 - 1
-MAX_CENTS = 2**63 - 1
 
 Id = Annotated[int, Field(ge=1, le=MAX_ID)]
 """A row id: anything outside the database's integer range can match nothing."""

@@ -11,7 +11,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.continuity import chain_breaks, classify, overlap_window
 from app.errors import BalanceConflict, BalanceConflictItem, ErrorCode
-from app.ingest import NORMALIZER_VERSION, PROFILES, ImportSummary, import_rows, open_text
+from app.ingest import (
+    NORMALIZER_VERSION,
+    PROFILES,
+    CsvFormatError,
+    ImportSummary,
+    UnsupportedProfile,
+    import_rows,
+    open_text,
+)
 from app.models import Account, BankName, ImportBatch
 from app.rules import apply_rules
 from app.schemas import ImportResult
@@ -183,11 +191,11 @@ async def import_csv(
     before = await chain_breaks(session, account.id)
     try:
         summary = await rows_importer(session, account, lines, import_batch_id=batch.id)
-    except NotImplementedError as exc:
+    except UnsupportedProfile as exc:
         raise ImportRejected(
             HTTPStatus.UNPROCESSABLE_ENTITY, ErrorCode.CSV_UNSUPPORTED_ACCOUNT, str(exc)
         ) from exc
-    except ValueError as exc:
+    except CsvFormatError as exc:
         raise ImportRejected(
             HTTPStatus.UNPROCESSABLE_ENTITY, ErrorCode.CSV_FORMAT, str(exc)
         ) from exc

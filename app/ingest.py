@@ -21,10 +21,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Account, BankName, Card, Transaction, TransactionSplit
 
+MAX_CENTS = 2**63 - 1
+"""The largest amount in cents the database's bigint columns hold."""
+
+
+class CsvFormatError(Exception):
+    """A CSV file that cannot be read: bad CSV, row shape, column, amount or date.
+
+    The message is built from line numbers and column names, never from the file's own text."""
+
+
+class UnsupportedProfile(Exception):
+    """A bank profile the importer cannot run, such as one with no running balance."""
+
 
 def _date_yyyymmdd(raw: str) -> date:
-    """Convert a date like '20260315' to a date object."""
-    return datetime.strptime(raw.strip(), "%Y%m%d").date()
+    """Convert a date like '20260315' to a date object; anything else is a `CsvFormatError`."""
+    try:
+        return datetime.strptime(raw.strip(), "%Y%m%d").date()
+    except ValueError as exc:
+        raise CsvFormatError("the date is not in YYYYMMDD format") from exc
 
 
 @dataclass(frozen=True)
@@ -87,11 +103,14 @@ def parse_cents(raw: str, profile: ImportProfile) -> int:
     """Convert an amount in `profile`'s format, like '-1.234,56', to cents."""
     value = raw.strip()
     if not profile.amount_pattern.fullmatch(value):
-        raise ValueError(f"amount {raw!r} is not in {profile.name}'s format")
+        raise CsvFormatError(f"amount {raw!r} is not in {profile.name}'s format")
     if profile.thousands_separator is not None:
         value = value.replace(profile.thousands_separator, "")
     value = value.replace(profile.decimal_separator, ".")
-    return int(Decimal(value) * 100)
+    cents = int(Decimal(value) * 100)
+    if abs(cents) > MAX_CENTS:
+        raise CsvFormatError(f"amount {raw!r} is larger than the database can store")
+    return cents
 
 
 @dataclass(frozen=True)
@@ -194,7 +213,7 @@ def _read_row(
             if profile.balance_before is None
             else parse_cents(fields[profile.balance_before], profile)
         )
-    except (ValueError, InvalidOperation):
+    except (CsvFormatError, ValueError, InvalidOperation):
         if column == "booked_on":
             # Never quoted: an 8-digit account or KvK number shifted into this column looks
             # like a date.
@@ -253,25 +272,25 @@ def parse(lines: Iterable[str], profile: ImportProfile) -> Iterator[ParsedRow]:
         else:
             failed = False
         if failed:
-            raise ValueError(f"line {lineno}: the file is not valid CSV")
+            raise CsvFormatError(f"line {lineno}: the file is not valid CSV")
         if lineno == 1 and profile.has_header:
             continue
         if not fields:
             continue
         if len(fields) < required:
-            raise ValueError(
+            raise CsvFormatError(
                 f"line {lineno}: expected at least {required} columns, got {len(fields)}"
             )
         row, bad_column = _read_row(fields, lineno, profile)
         if row is None:
             assert bad_column is not None
-            raise ValueError(f"line {lineno}, {bad_column}")
+            raise CsvFormatError(f"line {lineno}, {bad_column}")
         if (
             row.balance_before_cents is not None
             and row.balance_after_cents is not None
             and row.balance_before_cents + row.amount_cents != row.balance_after_cents
         ):
-            raise ValueError(
+            raise CsvFormatError(
                 f"line {lineno}: startsaldo {row.balance_before_cents} + amount "
                 f"{row.amount_cents} != endsaldo {row.balance_after_cents}"
             )
@@ -404,7 +423,7 @@ async def import_rows(
     profile = PROFILES[BankName(account.bank_name)]
 
     if profile.balance_after is None:
-        raise NotImplementedError(
+        raise UnsupportedProfile(
             f"{profile.name} exports no running balance; dedup Path 2 "
             "(content hash + occurrence) is designed but not built."
         )
