@@ -121,7 +121,9 @@ def extract_lines(pdf: bytes) -> list[str]:
     try:
         return _extract_lines(pdf)
     except pdfium.PdfiumError:
-        raise StatementFormatError(Check.UNREADABLE) from None
+        pass
+    # Raised outside the `except`, so the error has no `__context__` holding the original.
+    raise StatementFormatError(Check.UNREADABLE)
 
 
 def _extract_lines(pdf: bytes) -> list[str]:
@@ -219,7 +221,9 @@ def parse_statement(lines: Sequence[str]) -> Statement:
     except StatementFormatError:
         raise
     except Exception:
-        raise StatementFormatError(Check.UNREADABLE, cursor.line_no) from None
+        pass
+    # Raised outside the `except`, so the error has no `__context__` holding the original.
+    raise StatementFormatError(Check.UNREADABLE, cursor.line_no)
 
 
 def _parse(lines: Sequence[str], cursor: _Cursor) -> Statement:

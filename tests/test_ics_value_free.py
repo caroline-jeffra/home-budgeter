@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 import pytest
 
 import app.ics
-from app.ics import StatementFormatError, parse_statement
+from app.ics import StatementFormatError, extract_lines, parse_statement
 from app.ics_synth import (
     MUTATORS,
     Shape,
@@ -48,6 +48,7 @@ def test_no_check_error_holds_statement_text_or_amounts(
     model = make_model(seed, Shape.TWO_PAGE)
     with pytest.raises(StatementFormatError) as raised:
         parse_statement(mutate(render_lines(model)))
+    assert raised.value.__context__ is None and raised.value.__cause__ is None
     for output in _outputs(raised.value):
         for secret in _secrets(model):
             assert secret not in output
@@ -71,7 +72,13 @@ def test_a_wrapped_error_keeps_the_original_out_of_the_traceback(
         parse_statement(render_lines(make_model(1, Shape.TWO_PAGE)))
     assert raised.value.check is app.ics.Check.UNREADABLE
     assert raised.value.__cause__ is None
-    assert raised.value.__suppress_context__
+    assert raised.value.__context__ is None
     for output in _outputs(raised.value):
         assert "Bol.com" not in output
         assert "cannot read" not in output
+
+
+def test_a_corrupt_pdf_error_holds_no_original_exception() -> None:
+    with pytest.raises(StatementFormatError) as raised:
+        extract_lines(b"%PDF-1.7\ngarbage")
+    assert raised.value.__context__ is None and raised.value.__cause__ is None
