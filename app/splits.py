@@ -4,20 +4,12 @@ A transaction's splits always add up to it. The one split with no category is th
 the part nobody has put in an envelope yet. Lowering or deleting a split moves its amount to
 the remainder; raising one, or carving a new one, takes from it."""
 
-from fastapi import HTTPException, status
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.errors import ApiError, conflict, invalid, not_found
 from app.models import CategorizedBy, Transaction, TransactionSplit, TransferMatch
 from app.schemas import SplitRead, TransactionRead, TransactionSplitsRead
-
-
-def _unprocessable(detail: str) -> HTTPException:
-    return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=detail)
-
-
-def _conflict(detail: str) -> HTTPException:
-    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
 
 
 async def lock_transaction(session: AsyncSession, transaction_id: int) -> Transaction:
@@ -29,10 +21,7 @@ async def lock_transaction(session: AsyncSession, transaction_id: int) -> Transa
         .execution_options(populate_existing=True)
     )
     if transaction is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No transaction with id {transaction_id}",
-        )
+        raise not_found(f"No transaction with id {transaction_id}")
     return transaction
 
 
@@ -66,7 +55,7 @@ async def match_id_of(session: AsyncSession, transaction_id: int) -> int | None:
 async def require_unmatched(session: AsyncSession, transaction_id: int) -> None:
     """Refuse a write to the splits of a row a transfer match owns, with a 409."""
     if await match_id_of(session, transaction_id) is not None:
-        raise _conflict("This transaction's splits are owned by a transfer match")
+        raise conflict("This transaction's splits are owned by a transfer match")
 
 
 def find_split(
@@ -76,10 +65,7 @@ def find_split(
     for split in splits:
         if split.id == split_id:
             return split
-    raise HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        detail=f"No split {split_id} on transaction {transaction_id}",
-    )
+    raise not_found(f"No split {split_id} on transaction {transaction_id}")
 
 
 def remainder_of(splits: list[TransactionSplit]) -> TransactionSplit | None:
@@ -91,18 +77,22 @@ def require_row_sign(transaction: Transaction, amount_cents: int) -> None:
     """Refuse a zero amount, or one not signed like the row, with a 422 naming the sign."""
     wanted = "negative" if transaction.amount_cents < 0 else "positive"
     if amount_cents == 0 or (amount_cents < 0) != (transaction.amount_cents < 0):
-        raise _unprocessable(
+        raise invalid(
             f"A split of this transaction must be {wanted} and not zero; "
-            f"the transaction is {transaction.amount_cents} cents"
+            f"the transaction is {transaction.amount_cents} cents",
+            "body",
+            "amount_cents",
         )
 
 
-def _shortfall(remainder: TransactionSplit | None, needed: int) -> HTTPException:
+def _shortfall(remainder: TransactionSplit | None, needed: int) -> ApiError:
     """The 422 for taking `needed` cents (a magnitude) from a remainder that has too little."""
     available = 0 if remainder is None else abs(remainder.amount_cents)
-    return _unprocessable(
+    return invalid(
         f"The remainder holds {available} cents, short by {needed - available}; "
-        "lower another split first"
+        "lower another split first",
+        "body",
+        "amount_cents",
     )
 
 
@@ -139,7 +129,11 @@ async def give_to_remainder(
 def require_remainder(splits: list[TransactionSplit]) -> None:
     """Refuse carving from a transaction that has no remainder, with a 422."""
     if remainder_of(splits) is None:
-        raise _unprocessable("This transaction has no remainder to carve from; lower a split first")
+        raise invalid(
+            "This transaction has no remainder to carve from; lower a split first",
+            "body",
+            "amount_cents",
+        )
 
 
 def derive_category(transaction: Transaction, splits: list[TransactionSplit]) -> None:

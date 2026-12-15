@@ -16,6 +16,7 @@ from app.matches import create_match
 from app.models import ImportBatch, Transaction, TransactionSplit
 from app.schemas import TransferMatchCreate
 from app.void import void_batch
+from tests.error_helpers import details_of, error_of
 from tests.factories import make_account
 from tests.import_helpers import AUTH
 from tests.real_commits import RealDb
@@ -175,7 +176,7 @@ async def test_a_void_that_restores_a_surviving_row_still_commits(real: RealDb) 
     assert left == [-1_000]
 
 
-async def test_an_unknown_account_is_still_a_400(client: AsyncClient) -> None:
+async def test_an_unknown_account_is_still_an_unknown_reference(client: AsyncClient) -> None:
     response = await client.post(
         "/transactions",
         json={
@@ -187,7 +188,8 @@ async def test_an_unknown_account_is_still_a_400(client: AsyncClient) -> None:
         headers=AUTH,
     )
 
-    assert response.status_code == 400
+    assert (response.status_code, error_of(response).code) == (422, "unknown_reference")
+    assert details_of(response)[0]["loc"] == ["body", "account_id"]
 
 
 async def test_a_repeated_row_is_a_409(
@@ -211,7 +213,8 @@ async def test_a_repeated_row_is_a_409(
         headers=AUTH,
     )
 
-    assert response.status_code == 409
+    assert (response.status_code, error_of(response).code) == (409, "already_exists")
+    assert details_of(response) is None
 
 
 async def test_a_refused_split_sum_is_never_reported_as_an_unknown_id(

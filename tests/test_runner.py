@@ -151,14 +151,14 @@ async def test_a_bank_without_a_csv_profile_fails_with_422(session: AsyncSession
     assert await stored(session, account_id) == (0, 0)
 
 
-async def test_bytes_that_decode_in_neither_encoding_fail_with_400(session: AsyncSession) -> None:
+async def test_bytes_that_decode_in_neither_encoding_fail_with_422(session: AsyncSession) -> None:
     account = await make_account(session, bank_name="abn_amro")
     account_id = account.id
 
     outcome, job = await run_upload(session, account_id, csv_bytes([HEADER, BEA_LINE]) + b"\x81")
 
     assert outcome is RunOutcome.FAILED
-    assert job.error == {"status": 400, "detail": "File is neither UTF-8 nor cp1252"}
+    assert job.error == {"status": 422, "detail": "File is neither UTF-8 nor cp1252"}
     assert await stored(session, account_id) == (0, 0)
 
 
@@ -204,7 +204,7 @@ async def test_a_file_stored_as_a_voided_batch_fails_with_409(session: AsyncSess
     assert await stored(session, account_id) == (0, 1)
 
 
-async def test_a_bank_that_exports_no_running_balance_fails_with_501(
+async def test_a_bank_that_exports_no_running_balance_fails_with_422(
     session: AsyncSession,
 ) -> None:
     account = await make_account(session, bank_name="abn_amro")
@@ -217,7 +217,7 @@ async def test_a_bank_that_exports_no_running_balance_fails_with_501(
     outcome, job = await run_upload(session, account_id, csv_bytes(TWO_ROWS), importer=importer)
 
     assert outcome is RunOutcome.FAILED
-    assert job.error == {"status": 501, "detail": "X exports no running balance; not built."}
+    assert job.error == {"status": 422, "detail": "X exports no running balance; not built."}
     assert await stored(session, account_id) == (0, 0)
 
 
@@ -254,14 +254,14 @@ async def test_a_row_that_does_not_parse_fails_with_422(session: AsyncSession) -
     assert await stored(session, account_id) == (0, 0)
 
 
-async def test_a_file_without_transactions_fails_with_400(session: AsyncSession) -> None:
+async def test_a_file_without_transactions_fails_with_422(session: AsyncSession) -> None:
     account = await make_account(session, bank_name="abn_amro")
     account_id = account.id
 
     outcome, job = await run_upload(session, account_id, csv_bytes([HEADER]))
 
     assert outcome is RunOutcome.FAILED
-    assert job.error == {"status": 400, "detail": "File has no transactions"}
+    assert job.error == {"status": 422, "detail": "File has no transactions"}
     assert await stored(session, account_id) == (0, 0)
 
 

@@ -10,7 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.requests import Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.db import LOCK_CONFLICT_DETAIL, RETRYABLE_LOCK_ERRORS
@@ -139,6 +139,39 @@ class ApiError(Exception):
 def issue(loc: list[str | int], msg: str, type_: str = "value_error") -> ValidationIssue:
     """A validation issue for a field a route checked itself."""
     return ValidationIssue(loc=loc, msg=msg, type=type_)
+
+
+def not_found(message: str) -> ApiError:
+    """A missing entity: 404 `not_found`."""
+    return ApiError(404, ErrorCode.NOT_FOUND, message)
+
+
+def conflict(message: str, code: ErrorCode = ErrorCode.CONFLICT) -> ApiError:
+    """The request clashes with stored state: 409, `conflict` unless a specific code fits."""
+    return ApiError(409, code, message)
+
+
+def invalid(message: str, *loc: str | int) -> ApiError:
+    """A route-level 422: `invalid_request` with one issue naming the field at `loc`."""
+    return ApiError(422, ErrorCode.INVALID_REQUEST, message, [issue(list(loc), message)])
+
+
+def already_exists(message: str, field: str | None = None) -> ApiError:
+    """A unique name, IBAN or row is taken; `field` is the body field to blame, if one is."""
+    details = None if field is None else [issue(["body", field], message, "already_exists")]
+    return ApiError(409, ErrorCode.ALREADY_EXISTS, message, details)
+
+
+def unknown_reference(message: str, field: str) -> ApiError:
+    """The body names an id that does not exist: 422, with the field in `details`."""
+    return ApiError(
+        422, ErrorCode.UNKNOWN_REFERENCE, message, [issue(["body", field], message, "unknown_id")]
+    )
+
+
+def constraint_of(exc: IntegrityError) -> str:
+    """The name of the constraint a database error violated, or an empty string."""
+    return str(getattr(getattr(exc.orig, "diag", None), "constraint_name", None) or "")
 
 
 def error_response(

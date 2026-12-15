@@ -4,11 +4,11 @@ A match owns its two rows' splits: they cannot be written while it exists. When 
 amounts differ, the gap, such as a fee taken in transit, becomes a split in a category the
 caller names, on the larger-magnitude row; it counts in the budget and the rest does not."""
 
-from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.categories import read_for_use, require_active
+from app.errors import conflict, invalid, not_found
 from app.models import (
     CategoryKind,
     Transaction,
@@ -18,10 +18,6 @@ from app.models import (
 )
 from app.schemas import TransferMatchCreate, TransferMatchRead
 from app.splits import derive_category, read_splits
-
-
-def _error(code: int, detail: str) -> HTTPException:
-    return HTTPException(status_code=code, detail=detail)
 
 
 async def lock_rows(session: AsyncSession, ids: list[int]) -> dict[int, Transaction]:
@@ -38,8 +34,7 @@ async def lock_rows(session: AsyncSession, ids: list[int]) -> dict[int, Transact
     found = {row.id: row for row in rows}
     unknown = sorted(set(ids) - found.keys())
     if unknown:
-        raise _error(
-            status.HTTP_404_NOT_FOUND,
+        raise not_found(
             f"No transactions with ids {', '.join(map(str, unknown))}",
         )
     return found
@@ -84,14 +79,16 @@ async def create_match(session: AsyncSession, payload: TransferMatchCreate) -> T
     rows = await lock_rows(session, [payload.source_id, payload.destination_id])
     source, destination = rows[payload.source_id], rows[payload.destination_id]
     if source.account_id == destination.account_id:
-        raise _error(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
+        raise invalid(
             "A transfer is between two accounts; both transactions are in the same one",
+            "body",
+            "destination_id",
         )
     if source.amount_cents >= 0 or destination.amount_cents <= 0:
-        raise _error(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
+        raise invalid(
             "The source must be an outflow (negative) and the destination an inflow (positive)",
+            "body",
+            "source_id",
         )
     taken = (
         await session.scalars(
@@ -101,42 +98,41 @@ async def create_match(session: AsyncSession, payload: TransferMatchCreate) -> T
         )
     ).all()
     if taken:
-        raise _error(
-            status.HTTP_409_CONFLICT,
+        raise conflict(
             f"Transactions {', '.join(map(str, taken))} are already in a transfer match",
         )
     split_of = {row_id: await read_splits(session, row_id) for row_id in sorted(rows)}
     divided = [row_id for row_id, splits in split_of.items() if len(splits) > 1]
     if divided:
-        raise _error(
-            status.HTTP_409_CONFLICT,
+        raise conflict(
             f"Transactions {', '.join(map(str, divided))} are split across categories; "
             "delete their extra splits first",
         )
 
     gap = abs(source.amount_cents) - abs(destination.amount_cents)
     if gap == 0 and payload.gap_category_id is not None:
-        raise _error(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
+        raise invalid(
             "The amounts are equal, so there is no gap to categorize; leave gap_category_id out",
+            "body",
+            "gap_category_id",
         )
     if gap != 0 and payload.gap_category_id is None:
-        raise _error(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
+        raise invalid(
             f"The amounts differ by {abs(gap)} cents; name a gap_category_id for the difference",
+            "body",
+            "gap_category_id",
         )
     category = None
     if payload.gap_category_id is not None:
         category = await read_for_use(session, payload.gap_category_id)
         if category is None:
-            raise _error(
-                status.HTTP_404_NOT_FOUND, f"No category with id {payload.gap_category_id}"
-            )
+            raise not_found(f"No category with id {payload.gap_category_id}")
         require_active(category)
         if category.kind is CategoryKind.TRANSFER:
-            raise _error(
-                status.HTTP_422_UNPROCESSABLE_CONTENT,
+            raise invalid(
                 f"{category.name} is a transfer category; the gap is real money, not a transfer",
+                "body",
+                "gap_category_id",
             )
 
     gap_split = None
@@ -177,11 +173,11 @@ async def delete_match(session: AsyncSession, match_id: int) -> None:
     one split each is left with. An unknown match is a 404. Does not commit."""
     found = await session.get(TransferMatch, match_id)
     if found is None:
-        raise _error(status.HTTP_404_NOT_FOUND, f"No transfer match with id {match_id}")
+        raise not_found(f"No transfer match with id {match_id}")
     rows = await lock_rows(session, [found.source_id, found.destination_id])
     match = await session.get(TransferMatch, match_id, populate_existing=True)
     if match is None:
-        raise _error(status.HTTP_404_NOT_FOUND, f"No transfer match with id {match_id}")
+        raise not_found(f"No transfer match with id {match_id}")
     gap_split_id = match.gap_split_id
     await session.delete(match)
     await session.flush()

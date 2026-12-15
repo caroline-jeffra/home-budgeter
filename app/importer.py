@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.continuity import chain_breaks, classify, overlap_window
+from app.errors import ErrorCode
 from app.ingest import NORMALIZER_VERSION, PROFILES, ImportSummary, import_rows, open_text
 from app.models import Account, BankName, ImportBatch
 from app.rules import apply_rules
@@ -24,11 +25,17 @@ class ImportRejected(Exception):
     on the file itself."""
 
     def __init__(
-        self, status: HTTPStatus, detail: str | BalanceConflict, *, transient: bool = False
+        self,
+        status: HTTPStatus,
+        code: ErrorCode,
+        detail: str | BalanceConflict,
+        *,
+        transient: bool = False,
     ) -> None:
-        """Keeps the status, the detail and whether a retry may help."""
+        """Keeps the status, the code, the detail and whether a retry may help."""
         super().__init__(detail if isinstance(detail, str) else detail.message)
         self.status = status
+        self.code = code
         self.detail = detail
         self.transient = transient
 
@@ -40,6 +47,7 @@ class AccountBusy(ImportRejected):
         """Always the same 409 and always transient."""
         super().__init__(
             HTTPStatus.CONFLICT,
+            ErrorCode.IMPORT_BUSY,
             "Another import for this account is in progress; retry when it finishes.",
             transient=True,
         )
@@ -61,6 +69,7 @@ async def stored_batch_result(
     if existing.voided_at is not None:
         raise ImportRejected(
             HTTPStatus.CONFLICT,
+            ErrorCode.FILE_VOIDED,
             f"this file was imported as batch {existing.id} and voided: "
             f"{existing.void_reason}; upload a fresh export",
         )
@@ -87,7 +96,8 @@ def decode_upload(raw: bytes, bank: BankName) -> TextIO:
         return open_text(raw, profile)
     except UnicodeDecodeError as exc:
         raise ImportRejected(
-            HTTPStatus.BAD_REQUEST,
+            HTTPStatus.UNPROCESSABLE_ENTITY,
+            ErrorCode.CSV_ENCODING,
             f"File is neither UTF-8 nor {profile.fallback_encoding or 'a known fallback'}",
         ) from exc
 
@@ -122,12 +132,15 @@ async def import_csv(
     rejection or any other exception. Re-importing a stored file returns its original batch."""
     account = await session.get(Account, account_id)
     if account is None:
-        raise ImportRejected(HTTPStatus.NOT_FOUND, f"No account with id {account_id}")
+        raise ImportRejected(
+            HTTPStatus.NOT_FOUND, ErrorCode.NOT_FOUND, f"No account with id {account_id}"
+        )
 
     bank = BankName(account.bank_name)
     if bank not in PROFILES:
         raise ImportRejected(
             HTTPStatus.UNPROCESSABLE_ENTITY,
+            ErrorCode.CSV_UNSUPPORTED_ACCOUNT,
             f"{bank.value} accounts have no CSV import; they import from statements",
         )
 
@@ -161,25 +174,35 @@ async def import_csv(
         await session.flush()
     except IntegrityError as exc:
         raise ImportRejected(
-            HTTPStatus.CONFLICT, "This file is already being imported.", transient=True
+            HTTPStatus.CONFLICT,
+            ErrorCode.IMPORT_BUSY,
+            "This file is already being imported.",
+            transient=True,
         ) from exc
 
     before = await chain_breaks(session, account.id)
     try:
         summary = await rows_importer(session, account, lines, import_batch_id=batch.id)
     except NotImplementedError as exc:
-        raise ImportRejected(HTTPStatus.NOT_IMPLEMENTED, str(exc)) from exc
+        raise ImportRejected(
+            HTTPStatus.UNPROCESSABLE_ENTITY, ErrorCode.CSV_UNSUPPORTED_ACCOUNT, str(exc)
+        ) from exc
     except ValueError as exc:
-        raise ImportRejected(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc)) from exc
+        raise ImportRejected(
+            HTTPStatus.UNPROCESSABLE_ENTITY, ErrorCode.CSV_FORMAT, str(exc)
+        ) from exc
     except IntegrityError as exc:
         raise ImportRejected(
             HTTPStatus.CONFLICT,
+            ErrorCode.IMPORT_CHANGED,
             "A row in this file collided with a transaction written during the "
             "import. Nothing was imported; retry the upload.",
             transient=True,
         ) from exc
     if summary.rows_read == 0:
-        raise ImportRejected(HTTPStatus.BAD_REQUEST, "File has no transactions")
+        raise ImportRejected(
+            HTTPStatus.UNPROCESSABLE_ENTITY, ErrorCode.CSV_EMPTY, "File has no transactions"
+        )
 
     report = classify(
         before,
@@ -189,6 +212,7 @@ async def import_csv(
     if report.conflicts:
         raise ImportRejected(
             HTTPStatus.CONFLICT,
+            ErrorCode.BALANCE_CONFLICT,
             BalanceConflict(
                 message="The file disagrees with stored rows where they overlap. "
                 "Nothing was imported; void the stored batch to replace it.",

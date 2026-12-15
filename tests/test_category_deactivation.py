@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models import Category, CategoryKind, PeriodState
-from tests.error_helpers import error_of
+from tests.error_helpers import details_of, error_of
 from tests.factories import (
     make_account,
     make_budget_allocation,
@@ -202,7 +202,7 @@ async def test_creating_a_transaction_in_a_deactivated_category_is_409(
     assert "Retired" in error_of(response).message
 
 
-async def test_creating_a_transaction_in_an_unknown_category_is_still_400(
+async def test_creating_a_transaction_in_an_unknown_category_is_an_unknown_reference(
     client: AsyncClient, session: AsyncSession
 ) -> None:
     account = await make_account(session)
@@ -211,7 +211,8 @@ async def test_creating_a_transaction_in_an_unknown_category_is_still_400(
         "/transactions", json=_new_transaction(account.id, 999_999), headers=AUTH
     )
 
-    assert response.status_code == 400
+    assert (response.status_code, error_of(response).code) == (422, "unknown_reference")
+    assert details_of(response)[0]["loc"] == ["body", "category_id"]
 
 
 async def test_a_refused_idempotent_create_can_succeed_after_reactivation(

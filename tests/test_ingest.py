@@ -685,7 +685,7 @@ async def test_import_cp1252_file_is_imported(client: AsyncClient, session: Asyn
     assert "Café Pay" in raw_description
 
 
-async def test_import_undecodable_file_is_400(client: AsyncClient, session: AsyncSession) -> None:
+async def test_import_undecodable_file_is_422(client: AsyncClient, session: AsyncSession) -> None:
     """A file neither UTF-8 nor the fallback decodes is refused before any batch row is written."""
     account = await make_account(session, bank_name="abn_amro")
     account_id = account.id
@@ -693,7 +693,7 @@ async def test_import_undecodable_file_is_400(client: AsyncClient, session: Asyn
 
     response = await upload_and_run(client, session, account_id, bytes_upload(body))
 
-    assert response.status_code == 400
+    assert (response.status_code, error_of(response).code) == (422, "csv_encoding")
     assert error_of(response).message == "File is neither UTF-8 nor cp1252"
     count = await session.scalar(
         select(func.count()).select_from(ImportBatch).where(ImportBatch.account_id == account_id)
@@ -706,7 +706,7 @@ async def test_import_undecodable_file_is_400(client: AsyncClient, session: Asyn
     [b"", HEADER.encode(), f"{HEADER}\r\n\r\n".encode()],
     ids=["empty", "header_only", "header_and_blank_line"],
 )
-async def test_import_without_data_rows_is_400(
+async def test_import_without_data_rows_is_422(
     client: AsyncClient, session: AsyncSession, body: bytes
 ) -> None:
     """A file with no transactions is refused, and no batch row is kept for it."""
@@ -715,7 +715,7 @@ async def test_import_without_data_rows_is_400(
 
     response = await upload_and_run(client, session, account_id, bytes_upload(body))
 
-    assert response.status_code == 400
+    assert response.status_code == 422
     assert error_of(response).message == "File has no transactions"
     count = await session.scalar(
         select(func.count()).select_from(ImportBatch).where(ImportBatch.account_id == account_id)

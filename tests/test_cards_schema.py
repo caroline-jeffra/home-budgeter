@@ -117,5 +117,5 @@ async def test_csv_import_into_an_ics_account_is_422(
         headers=AUTH,
     )
 
-    assert response.status_code == 422
+    assert (response.status_code, error_of(response).code) == (422, "csv_unsupported_account")
     assert "statements" in error_of(response).message

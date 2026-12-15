@@ -3,10 +3,11 @@
 import secrets
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import settings
+from app.errors import ApiError, ErrorCode
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -21,8 +22,9 @@ async def require_auth(
     security scheme, so milestone 2 swaps the comparison below for JWT
     verification without touching a caller."""
     if creds is None or not secrets.compare_digest(creds.credentials, settings.api_token):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing token",
+        raise ApiError(
+            status.HTTP_401_UNAUTHORIZED,
+            ErrorCode.UNAUTHORIZED,
+            "Invalid or missing token",
             headers={"WWW-Authenticate": "Bearer"},
         )

@@ -117,7 +117,7 @@ async def test_a_failed_request_does_not_save_its_key(
     await session.commit()
 
     failed = await client.post("/transactions", json=_body(999_999), headers=_keyed("k-1"))
-    assert failed.status_code == 400
+    assert (failed.status_code, error_of(failed).code) == (422, "unknown_reference")
 
     fixed = await client.post("/transactions", json=_body(account_id), headers=_keyed("k-1"))
     assert fixed.status_code == 201

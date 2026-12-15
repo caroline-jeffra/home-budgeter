@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models import CategorizedBy, TransactionSplit
+from tests.error_helpers import details_of, error_of
 from tests.factories import (
     make_account,
     make_budget_period,
@@ -130,7 +131,7 @@ async def test_transactions_require_auth(client: AsyncClient) -> None:
     assert (await client.post("/transactions")).status_code == 401
 
 
-async def test_unknown_account_id_is_400(client: AsyncClient) -> None:
+async def test_unknown_account_id_is_an_unknown_reference(client: AsyncClient) -> None:
     """A foreign key violation is a malformed request, not a 500."""
     response = await client.post(
         "/transactions",
@@ -142,7 +143,8 @@ async def test_unknown_account_id_is_400(client: AsyncClient) -> None:
         },
         headers=AUTH,
     )
-    assert response.status_code == 400
+    assert (response.status_code, error_of(response).code) == (422, "unknown_reference")
+    assert details_of(response)[0]["loc"] == ["body", "account_id"]
 
 
 async def _listed(client: AsyncClient, query: str) -> list[int]:

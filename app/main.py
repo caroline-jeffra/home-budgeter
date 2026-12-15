@@ -10,7 +10,6 @@ from fastapi import (
     FastAPI,
     File,
     Header,
-    HTTPException,
     Path,
     Query,
     UploadFile,
@@ -39,7 +38,18 @@ from app.budget import (
 from app.categories import read_for_use, require_active
 from app.continuity import chain_breaks
 from app.db import get_session
-from app.errors import ApiError, BalanceConflictDetails, ErrorCode, generic_code, install_handlers
+from app.errors import (
+    ApiError,
+    BalanceConflictDetails,
+    ErrorCode,
+    already_exists,
+    conflict,
+    constraint_of,
+    install_handlers,
+    invalid,
+    not_found,
+    unknown_reference,
+)
 from app.idempotency import KeyReusedError, claim, record, request_hash
 from app.importer import ImportRejected, check_upload
 from app.ingest import NORMALIZER_VERSION, PROFILES, normalize_text
@@ -152,10 +162,9 @@ async def create_account(payload: AccountCreate, session: Session) -> Account:
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Account name or IBAN already exists.",
-        ) from exc
+        constraint = constraint_of(exc)
+        field = "iban" if "iban" in constraint else "name" if "name" in constraint else None
+        raise already_exists("Account name or IBAN already exists.", field) from exc
     await session.refresh(account)
     return account
 
@@ -175,9 +184,10 @@ async def _read_bounded(file: UploadFile, limit: int | None = None) -> bytes:
     while chunk := await file.read(64 * 1024):
         total += len(chunk)
         if total > limit:
-            raise HTTPException(
-                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                detail=f"File exceeds the {limit} byte limit.",
+            raise ApiError(
+                status.HTTP_413_CONTENT_TOO_LARGE,
+                ErrorCode.PAYLOAD_TOO_LARGE,
+                f"File exceeds the {limit} byte limit.",
             )
         chunks.append(chunk)
     return b"".join(chunks)
@@ -196,15 +206,13 @@ IMPORT_ACCEPTED = {
 
 
 def _rejected(exc: ImportRejected) -> ApiError:
-    """The HTTP error for a rejection, with the same status and message the import would store."""
-    if isinstance(exc.detail, str):
-        return ApiError(int(exc.status), generic_code(int(exc.status)), exc.detail)
-    return ApiError(
-        int(exc.status),
-        ErrorCode.BALANCE_CONFLICT,
-        exc.detail.message,
-        BalanceConflictDetails(conflicts=exc.detail.conflicts),
-    )
+    """The HTTP error for a rejection, as the job would store it."""
+    details = None
+    message = str(exc)
+    if not isinstance(exc.detail, str):
+        details = BalanceConflictDetails(conflicts=exc.detail.conflicts)
+        message = exc.detail.message
+    return ApiError(int(exc.status), exc.code, message, details)
 
 
 @router.post(
@@ -225,16 +233,14 @@ async def import_transactions(
     with its stored batch at once, and a voided file is a 409."""
     account = await session.get(Account, account_id)
     if account is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No account with id {account_id}",
-        )
+        raise not_found(f"No account with id {account_id}")
 
     bank = BankName(account.bank_name)
     if bank not in PROFILES:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"{bank.value} accounts have no CSV import; they import from statements",
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            ErrorCode.CSV_UNSUPPORTED_ACCOUNT,
+            f"{bank.value} accounts have no CSV import; they import from statements",
         )
 
     raw = await _read_bounded(file)
@@ -256,9 +262,9 @@ async def import_transactions(
                 content=ImportJobRead.model_validate(job).model_dump(mode="json"),
                 headers={"Location": f"/import-jobs/{job.id}"},
             )
-    raise HTTPException(
-        status_code=status.HTTP_409_CONFLICT,
-        detail="This file's import changed while it was being queued; retry the upload.",
+    raise conflict(
+        "This file's import changed while it was being queued; retry the upload.",
+        ErrorCode.IMPORT_CHANGED,
     )
 
 
@@ -267,10 +273,7 @@ async def read_import_job(job_id: IdPath, session: Session) -> ImportJob:
     """Reads one import job: its status, and its result or error once it has finished."""
     job = await session.get(ImportJob, job_id)
     if job is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No import job with id {job_id}",
-        )
+        raise not_found(f"No import job with id {job_id}")
     return job
 
 
@@ -295,10 +298,7 @@ async def list_import_jobs(
 async def reconcile_account(account_id: IdPath, session: Session) -> ReconciliationRead:
     """Every gap in an account's balance chain; conflicts are never stored."""
     if await session.get(Account, account_id) is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No account with id {account_id}",
-        )
+        raise not_found(f"No account with id {account_id}")
     gaps = await chain_breaks(session, account_id)
     return ReconciliationRead(account_id=account_id, continuous=not gaps, gaps=gaps)
 
@@ -312,10 +312,7 @@ async def create_category(payload: CategoryCreate, session: Session) -> Category
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Category name already exists",
-        ) from exc
+        raise already_exists("Category name already exists", "name") from exc
     await session.refresh(category)
     return category
 
@@ -335,17 +332,13 @@ async def update_category(
         .execution_options(populate_existing=True)
     )
     if category is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=f"No category with id {category_id}"
-        )
+        raise not_found(f"No category with id {category_id}")
     if payload.name is not None and payload.name != category.name:
         taken = await session.scalar(
             select(Category.id).where(Category.name == payload.name, Category.id != category.id)
         )
         if taken is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT, detail="Category name already exists"
-            )
+            raise already_exists("Category name already exists", "name")
         category.name = payload.name
     if payload.is_recurring is not None:
         category.is_recurring = payload.is_recurring
@@ -357,9 +350,7 @@ async def update_category(
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail="Category name already exists"
-        ) from exc
+        raise already_exists("Category name already exists", "name") from exc
     await session.refresh(category)
     return category
 
@@ -384,9 +375,7 @@ async def delete_category(category_id: IdPath, session: Session) -> Response:
         .execution_options(populate_existing=True)
     )
     if category is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=f"No category with id {category_id}"
-        )
+        raise not_found(f"No category with id {category_id}")
     in_use = await session.scalar(
         select(
             or_(
@@ -408,9 +397,9 @@ async def delete_category(category_id: IdPath, session: Session) -> Response:
             await session.commit()
         except IntegrityError as exc:
             await session.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Category came into use while it was being deleted; retry",
+            raise conflict(
+                "Category came into use while it was being deleted; retry",
+                ErrorCode.CATEGORY_IN_USE,
             ) from exc
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     if category.archived_at is None:
@@ -448,16 +437,10 @@ async def create_category_rule(payload: CategoryRuleCreate, session: Session) ->
     """Creates a rule on the normalized form of `match_token`; a duplicate is a 409."""
     token = normalize_text(payload.match_token)
     if not token:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="match_token has no words left once normalized",
-        )
+        raise invalid("match_token has no words left once normalized", "body", "match_token")
     category = await read_for_use(session, payload.category_id)
     if category is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No category with id {payload.category_id}",
-        )
+        raise not_found(f"No category with id {payload.category_id}")
     require_active(category)
     rule = CategoryRule(
         category_id=payload.category_id,
@@ -470,9 +453,8 @@ async def create_category_rule(payload: CategoryRuleCreate, session: Session) ->
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"A {payload.match_type.value} rule for {token!r} already exists",
+        raise already_exists(
+            f"A {payload.match_type.value} rule for {token!r} already exists", "match_token"
         ) from exc
     await session.refresh(rule)
     return _rule_read(rule, active=True)
@@ -502,9 +484,7 @@ async def delete_category_rule(rule_id: IdPath, session: Session) -> Response:
     """Deletes a rule. Transactions it already categorized keep their category."""
     rule = await session.get(CategoryRule, rule_id)
     if rule is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=f"No rule with id {rule_id}"
-        )
+        raise not_found(f"No rule with id {rule_id}")
     await session.delete(rule)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -529,10 +509,7 @@ async def create_household_member(
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Household member name already exists",
-        ) from exc
+        raise already_exists("Household member name already exists", "name") from exc
     await session.refresh(member)
     return member
 
@@ -548,14 +525,9 @@ async def list_household_members(session: Session) -> Sequence[HouseholdMember]:
 async def create_card(account_id: IdPath, payload: CardCreate, session: Session) -> CardCreated:
     """Adds a card to an account and links the rows already imported with its identifier."""
     if await session.get(Account, account_id) is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=f"No account with id {account_id}"
-        )
+        raise not_found(f"No account with id {account_id}")
     if await session.get(HouseholdMember, payload.household_member_id) is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No household member with id {payload.household_member_id}",
-        )
+        raise not_found(f"No household member with id {payload.household_member_id}")
 
     card = Card(account_id=account_id, **payload.model_dump())
     session.add(card)
@@ -563,9 +535,8 @@ async def create_card(account_id: IdPath, payload: CardCreate, session: Session)
         await session.flush()
     except IntegrityError as exc:
         await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Account {account_id} already has a card {payload.identifier}",
+        raise already_exists(
+            f"Account {account_id} already has a card {payload.identifier}", "identifier"
         ) from exc
     linked: CursorResult[tuple[()]] = await session.execute(  # type: ignore[assignment]
         update(Transaction)
@@ -591,9 +562,7 @@ async def create_card(account_id: IdPath, payload: CardCreate, session: Session)
 async def list_cards(account_id: IdPath, session: Session) -> Sequence[Card]:
     """Lists an account's cards by identifier. An unknown account is a 404."""
     if await session.get(Account, account_id) is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=f"No account with id {account_id}"
-        )
+        raise not_found(f"No account with id {account_id}")
     result = await session.scalars(
         select(Card).where(Card.account_id == account_id).order_by(Card.identifier)
     )
@@ -629,9 +598,10 @@ async def create_transaction(
             saved = await claim(session, idempotency_key, request_hash(payload))
         except KeyReusedError as exc:
             await session.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="Idempotency-Key was already used with a different request",
+            raise ApiError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                ErrorCode.IDEMPOTENCY_KEY_REUSED,
+                "Idempotency-Key was already used with a different request",
             ) from exc
         if saved is not None:
             await session.rollback()
@@ -642,7 +612,7 @@ async def create_transaction(
         if category is not None:
             try:
                 require_active(category)
-            except HTTPException:
+            except ApiError:
                 # Release the idempotency key claim so the same key can succeed after reactivation.
                 await session.rollback()
                 raise
@@ -678,15 +648,12 @@ async def create_transaction(
         # such as the one that keeps the splits adding up, is a bug and stays a 500.
         sqlstate = getattr(exc.orig, "sqlstate", None)
         if sqlstate == FOREIGN_KEY_VIOLATION:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Unknown account_id or category_id",
-            ) from exc
+            field = "category_id" if "category_id" in constraint_of(exc) else "account_id"
+            raise unknown_reference(f"No {field.removesuffix('_id')} with that id", field) from exc
         if sqlstate == UNIQUE_VIOLATION:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="A transaction with this account, date, balance, amount and occurrence "
-                "already exists",
+            raise already_exists(
+                "A transaction with this account, date, balance, amount and occurrence "
+                "already exists"
             ) from exc
         raise
     return created
@@ -708,17 +675,11 @@ async def categorize_transaction(
         .execution_options(populate_existing=True)
     )
     if transaction is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No transaction with id {transaction_id}",
-        )
+        raise not_found(f"No transaction with id {transaction_id}")
     if payload.category_id is not None:
         category = await read_for_use(session, payload.category_id)
         if category is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"No category with id {payload.category_id}",
-            )
+            raise not_found(f"No category with id {payload.category_id}")
         require_active(category)
     splits = (
         await session.scalars(
@@ -726,10 +687,7 @@ async def categorize_transaction(
         )
     ).all()
     if len(splits) > 1:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This transaction is split across categories; edit its splits instead",
-        )
+        raise conflict("This transaction is split across categories; edit its splits instead")
     await require_unmatched(session, transaction.id)
 
     transaction.category_id = payload.category_id
@@ -768,10 +726,7 @@ async def categorize_transactions(payload: BulkCategorize, session: Session) -> 
     if payload.category_id is not None:
         category = await read_for_use(session, payload.category_id)
         if category is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"No category with id {payload.category_id}",
-            )
+            raise not_found(f"No category with id {payload.category_id}")
     rows = (
         await session.scalars(
             select(Transaction)
@@ -783,10 +738,7 @@ async def categorize_transactions(payload: BulkCategorize, session: Session) -> 
     ).all()
     unknown = sorted(set(payload.transaction_ids) - {row.id for row in rows})
     if unknown:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No transactions with ids {', '.join(map(str, unknown))}",
-        )
+        raise not_found(f"No transactions with ids {', '.join(map(str, unknown))}")
     if category is not None:
         require_active(category)
     split_up = sorted(
@@ -800,12 +752,9 @@ async def categorize_transactions(payload: BulkCategorize, session: Session) -> 
         ).all()
     )
     if split_up:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                f"Transactions {', '.join(map(str, split_up))} are split across categories; "
-                "edit their splits instead"
-            ),
+        raise conflict(
+            f"Transactions {', '.join(map(str, split_up))} are split across categories; "
+            "edit their splits instead"
         )
     matched = sorted(
         (
@@ -817,12 +766,9 @@ async def categorize_transactions(payload: BulkCategorize, session: Session) -> 
         ).all()
     )
     if matched:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                f"Transactions {', '.join(map(str, matched))} are owned by a transfer match; "
-                "unmatch them first"
-            ),
+        raise conflict(
+            f"Transactions {', '.join(map(str, matched))} are owned by a transfer match; "
+            "unmatch them first"
         )
 
     for row in rows:
@@ -877,10 +823,7 @@ async def get_splits(transaction_id: IdPath, session: Session) -> TransactionSpl
     """Reads a transaction with its splits; the one with no category is the remainder."""
     transaction = await session.scalar(select(Transaction).where(Transaction.id == transaction_id))
     if transaction is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No transaction with id {transaction_id}",
-        )
+        raise not_found(f"No transaction with id {transaction_id}")
     return await read_all(session, transaction)
 
 
@@ -902,10 +845,7 @@ async def carve_split(
     transaction = await lock_transaction(session, transaction_id)
     category = await read_for_use(session, payload.category_id)
     if category is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No category with id {payload.category_id}",
-        )
+        raise not_found(f"No category with id {payload.category_id}")
     require_active(category)
     await require_unmatched(session, transaction.id)
     require_row_sign(transaction, payload.amount_cents)
@@ -950,17 +890,15 @@ async def edit_split(
     if payload.category_id is not None:
         category = await read_for_use(session, payload.category_id)
         if category is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"No category with id {payload.category_id}",
-            )
+            raise not_found(f"No category with id {payload.category_id}")
         require_active(category)
     await require_unmatched(session, transaction.id)
     if payload.amount_cents is not None:
         if split.category_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="The remainder's amount cannot be edited; carve or edit the other splits",
+            raise invalid(
+                "The remainder's amount cannot be edited; carve or edit the other splits",
+                "body",
+                "amount_cents",
             )
         require_row_sign(transaction, payload.amount_cents)
         change = payload.amount_cents - split.amount_cents
@@ -997,13 +935,10 @@ async def delete_split(
     split = find_split(splits, transaction.id, split_id)
     await require_unmatched(session, transaction.id)
     if split.category_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail="The remainder cannot be deleted"
-        )
+        raise conflict("The remainder cannot be deleted", ErrorCode.SPLIT_REMAINDER_PROTECTED)
     if len(splits) == 1:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="A transaction's only split cannot be deleted",
+        raise conflict(
+            "A transaction's only split cannot be deleted", ErrorCode.SPLIT_REMAINDER_PROTECTED
         )
     amount = split.amount_cents
     splits.remove(split)
@@ -1118,10 +1053,7 @@ async def list_transactions(
     `period` keeps rows transacted in that month and `uncategorized` the rows the month's
     status counts as uncategorized; `category_id` cannot be combined with `uncategorized`."""
     if category_id is not None and uncategorized:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="category_id and uncategorized cannot be combined",
-        )
+        raise invalid("category_id and uncategorized cannot be combined", "query", "uncategorized")
     query = select(Transaction)
     if category_id is not None:
         query = query.where(has_split_in(category_id))
@@ -1150,11 +1082,8 @@ async def create_budget_period(payload: BudgetPeriodCreate, session: Session) ->
         select(BudgetPeriod.id).where(BudgetPeriod.period == payload.period)
     )
     if duplicate is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Budget period {payload.period} already exists",
-        )
-    require_non_negative(payload.expected_income_cents)
+        raise already_exists(f"Budget period {payload.period} already exists", "period")
+    require_non_negative(payload.expected_income_cents, "expected_income_cents")
     period = BudgetPeriod(
         period=payload.period,
         expected_income_cents=payload.expected_income_cents,
@@ -1165,10 +1094,7 @@ async def create_budget_period(payload: BudgetPeriodCreate, session: Session) ->
         await session.flush()
     except IntegrityError as exc:
         await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Budget period {payload.period} already exists",
-        ) from exc
+        raise already_exists(f"Budget period {payload.period} already exists", "period") from exc
     await prefill_allocations(session, period)
     detail = await read_period(session, period)
     await session.commit()
@@ -1197,7 +1123,7 @@ async def update_budget_period(
     """Changes a period's expected income while it is planned or active."""
     found = await get_period(session, period, lock=True)
     require_open(found)
-    require_non_negative(payload.expected_income_cents)
+    require_non_negative(payload.expected_income_cents, "expected_income_cents")
     found.expected_income_cents = payload.expected_income_cents
     await session.flush()
     detail = await read_period(session, found)
@@ -1210,11 +1136,9 @@ async def delete_budget_period(period: PeriodPath, session: Session) -> Response
     """Deletes a planned period and its allocations; an active or closed one is a 409."""
     found = await get_period(session, period, lock=True)
     if found.state is not PeriodState.PLANNED:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                f"Budget period {period} is {found.state.value}; only a planned one can be deleted"
-            ),
+        raise conflict(
+            f"Budget period {period} is {found.state.value}; only a planned one can be deleted",
+            ErrorCode.PERIOD_NOT_OPEN,
         )
     await session.delete(found)
     await session.commit()

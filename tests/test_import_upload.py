@@ -148,7 +148,7 @@ async def test_a_voided_file_is_answered_409_with_no_job(
 
     again = await post(client, account_id)
 
-    assert again.status_code == 409
+    assert (again.status_code, error_of(again).code) == (409, "file_voided")
     assert "bank restated" in error_of(again).message
     assert await job_count(session) == jobs
 
@@ -233,11 +233,11 @@ async def test_an_oversized_file_is_413_and_makes_no_job(
 
     response = await post(client, account.id)
 
-    assert response.status_code == 413
+    assert (response.status_code, error_of(response).code) == (413, "payload_too_large")
     assert await job_count(session) == 0
 
 
-async def test_undecodable_bytes_are_400_and_make_no_job(
+async def test_undecodable_bytes_are_422_and_make_no_job(
     client: AsyncClient, session: AsyncSession
 ) -> None:
     account = await make_account(session)
@@ -248,7 +248,7 @@ async def test_undecodable_bytes_are_400_and_make_no_job(
         headers=AUTH,
     )
 
-    assert response.status_code == 400
+    assert (response.status_code, error_of(response).code) == (422, "csv_encoding")
     assert await job_count(session) == 0
 
 
@@ -313,7 +313,7 @@ async def test_a_file_whose_job_keeps_finishing_is_a_409_asking_for_a_retry(
 
     response = await post(client, account.id)
 
-    assert response.status_code == 409
+    assert (response.status_code, error_of(response).code) == (409, "import_changed")
     assert "retry" in error_of(response).message
 
 
