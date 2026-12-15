@@ -58,6 +58,9 @@ class ErrorCode(enum.StrEnum):
     CSV_UNSUPPORTED_ACCOUNT = "csv_unsupported_account"
     IDEMPOTENCY_KEY_REUSED = "idempotency_key_reused"
     ALLOCATION_IMBALANCE = "allocation_imbalance"
+    CATEGORY_INACTIVE = "category_inactive"
+    TRANSACTION_SPLIT = "transaction_split"
+    TRANSFER_MATCHED = "transfer_matched"
 
 
 GENERIC_CODES: Mapping[int, ErrorCode] = {
@@ -134,8 +137,8 @@ class ErrorBody(BaseModel):
     `invalid_cursor`, `locked`, `already_exists`, `unknown_reference`, `balance_conflict`,
     `file_voided`, `import_busy`, `import_changed`, `category_in_use`, `period_closed`,
     `period_not_planned`, `period_out_of_order`, `split_remainder_protected`, `csv_format`,
-    `csv_encoding`, `csv_empty`, `csv_unsupported_account`, `idempotency_key_reused` and
-    `allocation_imbalance`."""
+    `csv_encoding`, `csv_empty`, `csv_unsupported_account`, `idempotency_key_reused`,
+    `allocation_imbalance`, `category_inactive`, `transaction_split` and `transfer_matched`."""
 
     code: ErrorCode
     message: str

@@ -3,7 +3,7 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.errors import conflict
+from app.errors import ErrorCode, conflict
 from app.models import Category
 
 
@@ -25,4 +25,4 @@ async def read_for_use(session: AsyncSession, category_id: int) -> Category | No
 def require_active(category: Category) -> None:
     """Refuse a deactivated category with a 409 naming it."""
     if category.archived_at is not None:
-        raise conflict(f"Category {category.name} is deactivated")
+        raise conflict(f"Category {category.name} is deactivated", ErrorCode.CATEGORY_INACTIVE)

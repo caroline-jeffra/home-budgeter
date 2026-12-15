@@ -7,7 +7,7 @@ the remainder; raising one, or carving a new one, takes from it."""
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.errors import ApiError, conflict, invalid, not_found
+from app.errors import ApiError, ErrorCode, conflict, invalid, not_found
 from app.models import CategorizedBy, Transaction, TransactionSplit, TransferMatch
 from app.schemas import SplitRead, TransactionRead, TransactionSplitsRead
 
@@ -55,7 +55,9 @@ async def match_id_of(session: AsyncSession, transaction_id: int) -> int | None:
 async def require_unmatched(session: AsyncSession, transaction_id: int) -> None:
     """Refuse a write to the splits of a row a transfer match owns, with a 409."""
     if await match_id_of(session, transaction_id) is not None:
-        raise conflict("This transaction's splits are owned by a transfer match")
+        raise conflict(
+            "This transaction's splits are owned by a transfer match", ErrorCode.TRANSFER_MATCHED
+        )
 
 
 def find_split(

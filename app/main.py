@@ -805,7 +805,10 @@ async def categorize_transaction(
         )
     ).all()
     if len(splits) > 1:
-        raise conflict("This transaction is split across categories; edit its splits instead")
+        raise conflict(
+            "This transaction is split across categories; edit its splits instead",
+            ErrorCode.TRANSACTION_SPLIT,
+        )
     await require_unmatched(session, transaction.id)
 
     transaction.category_id = payload.category_id

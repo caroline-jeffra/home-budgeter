@@ -16,7 +16,9 @@ from tests.factories import (
     make_card,
     make_category,
     make_rule,
+    make_split,
     make_transaction,
+    make_transfer_match,
 )
 
 AUTH = {"Authorization": f"Bearer {settings.api_token}"}
@@ -221,3 +223,51 @@ async def test_an_unknown_reference_names_the_field(
 
     assert (response.status_code, error_of(response).code) == (422, "unknown_reference")
     assert _fields(response) == [["body", "category_id"]]
+
+
+async def test_categorizing_into_a_deactivated_category_is_category_inactive(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    category = await make_category(session)
+    row = await make_transaction(session)
+    archived = await client.patch(
+        f"/categories/{category.id}", json={"archived": True}, headers=AUTH
+    )
+    assert archived.status_code == 200
+
+    response = await client.patch(
+        f"/transactions/{row.id}/category", json={"category_id": category.id}, headers=AUTH
+    )
+
+    assert (response.status_code, error_of(response).code) == (409, "category_inactive")
+
+
+async def test_categorizing_a_split_row_is_transaction_split(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    row = await make_transaction(session, amount_cents=-1_000)
+    category = await make_category(session)
+    other = await make_category(session)
+    await make_split(session, row, amount_cents=-400, category_id=category.id)
+    await make_split(session, row, amount_cents=-600, category_id=other.id)
+
+    response = await client.patch(
+        f"/transactions/{row.id}/category", json={"category_id": category.id}, headers=AUTH
+    )
+
+    assert (response.status_code, error_of(response).code) == (409, "transaction_split")
+
+
+async def test_categorizing_a_matched_row_is_transfer_matched(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    source = await make_transaction(session, amount_cents=-1_000)
+    destination = await make_transaction(session, amount_cents=1_000)
+    await make_transfer_match(session, source, destination)
+    category = await make_category(session)
+
+    response = await client.patch(
+        f"/transactions/{source.id}/category", json={"category_id": category.id}, headers=AUTH
+    )
+
+    assert (response.status_code, error_of(response).code) == (409, "transfer_matched")
