@@ -15,3 +15,4 @@ docker-compose.override.tmp.*
 *.pem
 !tests/**/*.csv
 exports/
+scripts/extractor-report.txt
