@@ -183,6 +183,9 @@ def _summary_values(line: str) -> tuple[int, int, int, int] | None:
         amounts.append(cents)
         sides.append(found["side"])
     previous, payments, spending, new = amounts
+    # Payments received come in as `Bij` and new spending goes out as `Af`.
+    if sides[1] not in (None, "Bij") or sides[2] not in (None, "Af"):
+        return None
     return (
         previous if sides[0] != "Af" else -previous,
         payments,
@@ -346,7 +349,10 @@ def _find_summary(text: list[str]) -> tuple[int, int, int, int]:
         found = _summary_values(text[index + 1]) if index + 1 < len(text) else None
         if first is None:
             if found is None:
-                raise StatementFormatError(Check.SUMMARY, index + 1)
+                # The amount row's number when there is one, else the label's.
+                raise StatementFormatError(
+                    Check.SUMMARY, index + 2 if index + 1 < len(text) else index + 1
+                )
             first = found
         elif found != first:
             raise StatementFormatError(Check.SUMMARY_REPEAT, index + 1)

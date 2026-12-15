@@ -5,7 +5,16 @@ from collections.abc import Callable, Sequence
 import pytest
 
 from app.ics import Check, StatementFormatError, extract_lines, parse_statement
-from app.ics_synth import MUTATORS, Shape, bad_rate, impossible_date, make_model, render_lines
+from app.ics_synth import (
+    MUTATORS,
+    Shape,
+    bad_rate,
+    flip_payments_side,
+    flip_spending_side,
+    impossible_date,
+    make_model,
+    render_lines,
+)
 
 HAS_LINE = {
     Check.SUMMARY_REPEAT,
@@ -15,6 +24,8 @@ HAS_LINE = {
     Check.DATES,
     Check.UNREADABLE,
 }
+HAS_LINE_MUTATORS = {flip_payments_side, flip_spending_side}
+"""Mutators whose check can also be raised without a line, but not by these."""
 SEEDS = range(8)
 
 
@@ -34,7 +45,7 @@ def test_a_mutator_raises_its_check(
     with pytest.raises(StatementFormatError) as raised:
         parse_statement(lines)
     assert raised.value.check is check
-    assert (raised.value.line_no is not None) == (check in HAS_LINE)
+    assert (raised.value.line_no is not None) == (check in HAS_LINE or mutate in HAS_LINE_MUTATORS)
 
 
 def test_every_check_has_a_mutator() -> None:
@@ -81,3 +92,12 @@ def test_29_february_on_a_common_year_statement_is_unreadable_at_its_line() -> N
     with pytest.raises(StatementFormatError) as raised:
         parse_statement(lines)
     assert (raised.value.check, raised.value.line_no) == (Check.UNREADABLE, 5)
+
+
+def test_a_flipped_summary_side_names_the_summary_amount_line() -> None:
+    for flip in (flip_payments_side, flip_spending_side):
+        lines = flip(render_lines(make_model(1, Shape.TWO_PAGE)))
+        with pytest.raises(StatementFormatError) as raised:
+            parse_statement(lines)
+        assert raised.value.line_no is not None
+        assert "Totaal nieuwe uitgaven" in lines[raised.value.line_no - 2]

@@ -492,6 +492,30 @@ def _edit_summary_value(row: str, position: int, side_default: str) -> str:
     return row[: value.start()] + replaced + row[value.end() :]
 
 
+def _flip_summary_side(row: str, position: int) -> str:
+    """Give the `position`th value of a summary amount row the opposite side."""
+    value = list(re.finditer(r"\u20ac ([\d.]+,\d{2})( Af| Bij)?", row))[position]
+    opposite = {" Bij": " Af", " Af": " Bij", None: " Bij" if position == 2 else " Af"}
+    flipped = opposite[value[2]]
+    return row[: value.start()] + f"\u20ac {value[1]}{flipped}" + row[value.end() :]
+
+
+def flip_payments_side(lines: Sequence[str]) -> list[str]:
+    """Write the payments received on every copy of the summary as `Af`."""
+    out = list(lines)
+    for at in _summary_amount_rows(lines):
+        out[at] = _flip_summary_side(out[at], 1)
+    return out
+
+
+def flip_spending_side(lines: Sequence[str]) -> list[str]:
+    """Write the new spending on every copy of the summary as `Bij`."""
+    out = list(lines)
+    for at in _summary_amount_rows(lines):
+        out[at] = _flip_summary_side(out[at], 2)
+    return out
+
+
 def shift_previous_balance(lines: Sequence[str]) -> list[str]:
     """Add a euro to the previous balance on every copy of the summary."""
     out = list(lines)
@@ -570,6 +594,8 @@ def impossible_date(lines: Sequence[str]) -> list[str]:
 MUTATORS: tuple[tuple[Callable[[Sequence[str]], list[str]], Check], ...] = (
     (missing_header, Check.HEADER),
     (missing_summary, Check.SUMMARY),
+    (flip_payments_side, Check.SUMMARY),
+    (flip_spending_side, Check.SUMMARY),
     (unequal_summary_copy, Check.SUMMARY_REPEAT),
     (orphan_rate, Check.FX_PAIRING),
     (missing_rate, Check.FX_PAIRING),
