@@ -7,6 +7,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.continuity import ChainBreak
+from app.errors import BalanceConflict, BalanceConflictDetails, BalanceConflictItem, ErrorCode
 from app.ingest import Disagreement
 from app.jobs import (
     LEASE_EXPIRED_DETAIL,
@@ -19,7 +20,7 @@ from app.jobs import (
     succeed_job,
 )
 from app.models import ImportJob, ImportJobStatus
-from app.schemas import BalanceConflict, BalanceConflictItem, ImportJobError, ImportResult
+from app.schemas import ImportJobError, ImportResult
 from tests.factories import make_account, make_import_batch, make_import_job
 
 RUNNING = ImportJobStatus.RUNNING
@@ -143,7 +144,9 @@ async def test_a_file_whose_job_failed_can_be_enqueued_again(session: AsyncSessi
     first = await enqueue_import(session, account.id, "a.csv", b"bytes")
     assert first is not None
     await make_due(session, first)
-    assert await fail_job(session, await claimed(session, first), 422, "bad row")
+    assert await fail_job(
+        session, await claimed(session, first), 422, ErrorCode.CSV_FORMAT, "bad row"
+    )
 
     second = await enqueue_import(session, account.id, "a.csv", b"bytes")
 
@@ -191,7 +194,7 @@ async def test_a_job_waits_while_an_earlier_one_for_its_account_is_in_backoff(
     other_account = await make_account(session)
     elsewhere = await make_import_job(session, other_account)
     claim = await claimed(session, first)
-    await fail_counted(session, claim, 500, "boom")  # queued again, 10 s out
+    await fail_counted(session, claim, 500, ErrorCode.INTERNAL, "boom")  # queued again, 10 s out
 
     taken = await claim_job(session)
 
@@ -220,7 +223,9 @@ async def test_the_later_job_is_claimed_once_the_earlier_one_finishes(
     account = await make_account(session)
     first = await make_import_job(session, account)
     second = await make_import_job(session, account)
-    assert await fail_job(session, await claimed(session, first), 422, "bad row")
+    assert await fail_job(
+        session, await claimed(session, first), 422, ErrorCode.CSV_FORMAT, "bad row"
+    )
 
     claim = await claim_job(session)
 
@@ -233,23 +238,32 @@ async def test_counted_failures_requeue_at_10_then_60_seconds_and_the_third_is_f
 ) -> None:
     job = await make_import_job(session)
 
-    assert await fail_counted(session, await claimed(session, job), 500, "first") is QUEUED
+    assert (
+        await fail_counted(session, await claimed(session, job), 500, ErrorCode.INTERNAL, "first")
+        is QUEUED
+    )
     job = await reload(session, job)
     assert (job.failures, job.attempts) == (1, 1)
     assert 9 < await due_in(session, job) <= 10
-    assert job.error == {"status": 500, "detail": "first"}
+    assert job.error == {"status": 500, "code": "internal", "message": "first", "details": None}
 
     await make_due(session, job)
-    assert await fail_counted(session, await claimed(session, job), 500, "second") is QUEUED
+    assert (
+        await fail_counted(session, await claimed(session, job), 500, ErrorCode.INTERNAL, "second")
+        is QUEUED
+    )
     job = await reload(session, job)
     assert (job.failures, job.attempts) == (2, 2)
     assert 59 < await due_in(session, job) <= 60
 
     await make_due(session, job)
-    assert await fail_counted(session, await claimed(session, job), 409, "third") is FAILED
+    assert (
+        await fail_counted(session, await claimed(session, job), 409, ErrorCode.CONFLICT, "third")
+        is FAILED
+    )
     job = await reload(session, job)
     assert (job.status, job.failures, job.attempts) == (FAILED, 3, 3)
-    assert job.error == {"status": 409, "detail": "third"}
+    assert job.error == {"status": 409, "code": "conflict", "message": "third", "details": None}
     assert job.finished_at is not None
     raw = await session.scalar(select(ImportJob.raw_bytes).where(ImportJob.id == job.id))
     assert raw is None
@@ -257,7 +271,7 @@ async def test_counted_failures_requeue_at_10_then_60_seconds_and_the_third_is_f
 
 async def test_a_queued_retry_keeps_its_bytes(session: AsyncSession) -> None:
     job = await make_import_job(session, raw_bytes=b"keep me")
-    await fail_counted(session, await claimed(session, job), 500, "boom")
+    await fail_counted(session, await claimed(session, job), 500, ErrorCode.INTERNAL, "boom")
 
     raw = await session.scalar(select(ImportJob.raw_bytes).where(ImportJob.id == job.id))
 
@@ -287,11 +301,18 @@ async def test_a_permanent_failure_counts_nothing_and_clears_the_bytes(
         ],
     )
 
-    assert await fail_job(session, await claimed(session, job), 409, conflict)
+    assert await fail_job(
+        session, await claimed(session, job), 409, ErrorCode.BALANCE_CONFLICT, conflict
+    )
 
     job = await reload(session, job)
     assert (job.status, job.failures) == (FAILED, 0)
-    assert ImportJobError.model_validate(job.error) == ImportJobError(status=409, detail=conflict)
+    assert ImportJobError.model_validate(job.error) == ImportJobError(
+        status=409,
+        code=ErrorCode.BALANCE_CONFLICT,
+        message="disagrees",
+        details=BalanceConflictDetails(conflicts=conflict.conflicts),
+    )
     assert job.finished_at is not None
 
 
@@ -307,7 +328,12 @@ async def test_a_job_past_its_lease_is_reclaimed_with_a_failure_counted(
     assert claim == ClaimedJob(id=job.id, attempt=2)
     job = await reload(session, job)
     assert (job.status, job.failures, job.attempts) == (RUNNING, 1, 2)
-    assert job.error == {"status": 500, "detail": LEASE_EXPIRED_DETAIL}
+    assert job.error == {
+        "status": 500,
+        "code": "internal",
+        "message": LEASE_EXPIRED_DETAIL,
+        "details": None,
+    }
 
 
 async def test_a_job_within_its_lease_is_not_reclaimed(session: AsyncSession) -> None:
@@ -332,7 +358,12 @@ async def test_a_job_past_its_lease_for_the_third_time_fails_without_running(
 
     job = await reload(session, job)
     assert (job.status, job.failures, job.attempts) == (FAILED, 3, 1)
-    assert job.error == {"status": 500, "detail": LEASE_EXPIRED_DETAIL}
+    assert job.error == {
+        "status": 500,
+        "code": "internal",
+        "message": LEASE_EXPIRED_DETAIL,
+        "details": None,
+    }
     raw = await session.scalar(select(ImportJob.raw_bytes).where(ImportJob.id == job.id))
     assert raw is None
     assert taken == ClaimedJob(id=behind.id, attempt=1)
@@ -353,8 +384,8 @@ async def test_every_outcome_write_with_a_stale_attempt_changes_nothing(
     )
 
     assert not await succeed_job(session, stale, a_result(batch.id, job.account_id))
-    assert not await fail_job(session, stale, 422, "bad row")
-    assert await fail_counted(session, stale, 500, "boom") is None
+    assert not await fail_job(session, stale, 422, ErrorCode.CSV_FORMAT, "bad row")
+    assert await fail_counted(session, stale, 500, ErrorCode.INTERNAL, "boom") is None
     assert not await requeue_busy(session, stale)
 
     after = await reload(session, job)
@@ -369,8 +400,8 @@ async def test_an_outcome_write_on_a_job_that_is_not_running_changes_nothing(
     job = await make_import_job(session)
     stale = ClaimedJob(id=job.id, attempt=0)
 
-    assert not await fail_job(session, stale, 422, "bad row")
-    assert await fail_counted(session, stale, 500, "boom") is None
+    assert not await fail_job(session, stale, 422, ErrorCode.CSV_FORMAT, "bad row")
+    assert await fail_counted(session, stale, 500, ErrorCode.INTERNAL, "boom") is None
     assert not await requeue_busy(session, stale)
 
     assert (await reload(session, job)).status is QUEUED

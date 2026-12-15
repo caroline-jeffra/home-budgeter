@@ -10,11 +10,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.continuity import chain_breaks, classify, overlap_window
-from app.errors import ErrorCode
+from app.errors import BalanceConflict, BalanceConflictItem, ErrorCode
 from app.ingest import NORMALIZER_VERSION, PROFILES, ImportSummary, import_rows, open_text
 from app.models import Account, BankName, ImportBatch
 from app.rules import apply_rules
-from app.schemas import BalanceConflict, BalanceConflictItem, ImportResult
+from app.schemas import ImportResult
 
 
 class ImportRejected(Exception):

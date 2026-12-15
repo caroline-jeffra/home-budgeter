@@ -7,13 +7,6 @@ from httpx import AsyncClient, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.errors import (
-    BalanceConflictDetails,
-    ErrorBody,
-    ErrorCode,
-    ErrorResponse,
-    generic_code,
-)
 from app.importer import import_csv
 from app.runner import Importer, run_next
 
@@ -58,20 +51,8 @@ async def upload_and_run(
     if job["result"] is not None:
         return Response(200, json=job["result"])
     assert job["error"] is not None, job
-    return Response(job["error"]["status"], json=_envelope(job["error"]))
-
-
-def _envelope(error: dict[str, Any]) -> dict[str, Any]:
-    """A stored job error as the synchronous endpoint's error body."""
-    status, detail = error["status"], error["detail"]
-    if isinstance(detail, str):
-        return ErrorResponse(
-            error=ErrorBody(code=generic_code(status), message=detail, details=None)
-        ).model_dump(mode="json")
-    return ErrorResponse(
-        error=ErrorBody(
-            code=ErrorCode.BALANCE_CONFLICT,
-            message=detail["message"],
-            details=BalanceConflictDetails(conflicts=detail["conflicts"]),
-        )
-    ).model_dump(mode="json")
+    error = job["error"]
+    return Response(
+        error["status"],
+        json={"error": {k: error[k] for k in ("code", "message", "details")}},
+    )

@@ -18,11 +18,17 @@ from tests.factories import make_account, make_import_batch, make_import_job
 
 AUTH = {"Authorization": f"Bearer {settings.api_token}"}
 
-ERROR = {"status": 422, "detail": "line 2: bad row"}
+ERROR = {
+    "status": 422,
+    "code": "csv_format",
+    "message": "line 2: bad row",
+    "details": None,
+}
 CONFLICT_ERROR = {
     "status": 409,
-    "detail": {
-        "message": "The file disagrees with stored rows where they overlap.",
+    "code": "balance_conflict",
+    "message": "The file disagrees with stored rows where they overlap.",
+    "details": {
         "conflicts": [
             {"booked_on": "2026-08-08", "expected_before_cents": 1, "actual_before_cents": 2}
         ],
@@ -143,7 +149,7 @@ async def test_a_failed_job_shows_its_error(client: AsyncClient, session: AsyncS
     assert body["batch_id"] is None
 
 
-async def test_a_failed_job_shows_a_balance_conflict_as_its_detail(
+async def test_a_failed_job_shows_a_balance_conflict_as_its_details(
     client: AsyncClient, session: AsyncSession
 ) -> None:
     job = await make_import_job(

@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import ImportJob, ImportJobStatus
 from tests.factories import make_account, make_import_batch, make_import_job
 
-ERROR = {"status": 422, "detail": "bad row"}
+ERROR = {"status": 422, "code": "csv_format", "message": "bad row", "details": None}
 RESULT = {"batch_id": 1}
 CLAIMED = datetime(2026, 12, 10, 12, 0)
 

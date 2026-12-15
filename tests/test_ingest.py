@@ -715,7 +715,7 @@ async def test_import_without_data_rows_is_422(
 
     response = await upload_and_run(client, session, account_id, bytes_upload(body))
 
-    assert response.status_code == 422
+    assert (response.status_code, error_of(response).code) == (422, "csv_empty")
     assert error_of(response).message == "File has no transactions"
     count = await session.scalar(
         select(func.count()).select_from(ImportBatch).where(ImportBatch.account_id == account_id)

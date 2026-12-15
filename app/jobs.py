@@ -13,8 +13,9 @@ from sqlalchemy import Float, Text, case, cast, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.errors import BalanceConflict, BalanceConflictDetails, ErrorCode
 from app.models import ImportJob, ImportJobStatus
-from app.schemas import BalanceConflict, ImportJobError, ImportResult
+from app.schemas import ImportJobError, ImportResult
 
 CHANNEL = "import_jobs"
 """The NOTIFY channel a committed enqueue wakes workers on."""
@@ -89,9 +90,15 @@ class ClaimedJob:
     attempt: int
 
 
-def error_json(status: int, detail: str | BalanceConflict) -> dict[str, Any]:
-    """The JSON form stored in `import_jobs.error`: what the API returns."""
-    return ImportJobError(status=status, detail=detail).model_dump(mode="json")
+def error_json(status: int, code: ErrorCode, detail: str | BalanceConflict) -> dict[str, Any]:
+    """The JSON form stored in `import_jobs.error`: the error body the import would answer."""
+    if isinstance(detail, str):
+        message, details = detail, None
+    else:
+        message, details = detail.message, BalanceConflictDetails(conflicts=detail.conflicts)
+    return ImportJobError(status=status, code=code, message=message, details=details).model_dump(
+        mode="json"
+    )
 
 
 async def enqueue_import(
@@ -157,7 +164,7 @@ async def claim_job(session: AsyncSession, only: int | None = None) -> ClaimedJo
         }
         if status == ImportJobStatus.RUNNING:
             values["failures"] = ImportJob.failures + 1
-            values["error"] = error_json(500, LEASE_EXPIRED_DETAIL)
+            values["error"] = error_json(500, ErrorCode.INTERNAL, LEASE_EXPIRED_DETAIL)
             if failures + 1 >= MAX_FAILURES:
                 values = {
                     "status": ImportJobStatus.FAILED,
@@ -213,7 +220,11 @@ async def succeed_job(session: AsyncSession, claimed: ClaimedJob, result: Import
 
 
 async def fail_job(
-    session: AsyncSession, claimed: ClaimedJob, status: int, detail: str | BalanceConflict
+    session: AsyncSession,
+    claimed: ClaimedJob,
+    status: int,
+    code: ErrorCode,
+    detail: str | BalanceConflict,
 ) -> bool:
     """Marks the job failed for good with its error and clears its bytes; no failure is counted.
 
@@ -223,7 +234,7 @@ async def fail_job(
         .where(*_fenced(claimed))
         .values(
             status=ImportJobStatus.FAILED,
-            error=error_json(status, detail),
+            error=error_json(status, code, detail),
             raw_bytes=None,
             finished_at=func.clock_timestamp(),
         )
@@ -233,7 +244,11 @@ async def fail_job(
 
 
 async def fail_counted(
-    session: AsyncSession, claimed: ClaimedJob, status: int, detail: str | BalanceConflict
+    session: AsyncSession,
+    claimed: ClaimedJob,
+    status: int,
+    code: ErrorCode,
+    detail: str | BalanceConflict,
 ) -> ImportJobStatus | None:
     """Counts a failure: requeues the job 10 s out, then 60 s out, and fails it on the third.
 
@@ -247,7 +262,7 @@ async def fail_counted(
         .values(
             status=case((final, ImportJobStatus.FAILED.value), else_=ImportJobStatus.QUEUED.value),
             failures=ImportJob.failures + 1,
-            error=error_json(status, detail),
+            error=error_json(status, code, detail),
             run_after=func.clock_timestamp()
             + func.make_interval(0, 0, 0, 0, 0, 0, cast(delay, Float)),
             raw_bytes=case((final, None), else_=ImportJob.raw_bytes),

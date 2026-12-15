@@ -13,6 +13,7 @@ from pydantic import (
 )
 
 from app.continuity import ChainBreak
+from app.errors import ErrorCode, ErrorDetails
 from app.ingest import Disagreement
 from app.models import (
     BankName,
@@ -363,26 +364,13 @@ class ImportResult(BaseModel):
     categorized: int
 
 
-class BalanceConflictItem(BaseModel):
-    """One day where the file's opening balance disagrees with the stored chain."""
-
-    booked_on: date
-    expected_before_cents: int
-    actual_before_cents: int
-
-
-class BalanceConflict(BaseModel):
-    """The detail of a 409 when a file disagrees with stored rows where they overlap."""
-
-    message: str
-    conflicts: list[BalanceConflictItem]
-
-
 class ImportJobError(BaseModel):
-    """Why an import job failed: the HTTP status the import would have answered, and its detail."""
+    """Why an import job failed: the error body the import would have answered, and its status."""
 
     status: int
-    detail: str | BalanceConflict
+    code: ErrorCode
+    message: str
+    details: ErrorDetails
 
 
 class ImportJobRead(BaseModel):

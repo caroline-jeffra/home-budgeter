@@ -3,6 +3,7 @@
 import enum
 import logging
 from collections.abc import Mapping
+from datetime import date
 from http import HTTPStatus
 
 from fastapi import FastAPI
@@ -14,7 +15,6 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.db import LOCK_CONFLICT_DETAIL, RETRYABLE_LOCK_ERRORS
-from app.schemas import BalanceConflictItem
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +83,21 @@ class ValidationIssue(BaseModel):
     loc: list[str | int]
     msg: str
     type: str
+
+
+class BalanceConflictItem(BaseModel):
+    """One day where the file's opening balance disagrees with the stored chain."""
+
+    booked_on: date
+    expected_before_cents: int
+    actual_before_cents: int
+
+
+class BalanceConflict(BaseModel):
+    """What an import rejected for disagreeing with stored rows carries: a message and the days."""
+
+    message: str
+    conflicts: list[BalanceConflictItem]
 
 
 class BalanceConflictDetails(BaseModel):

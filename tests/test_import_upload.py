@@ -102,7 +102,7 @@ async def test_once_the_job_runs_it_reads_back_with_the_result(
     assert body["error"] is None
 
 
-async def test_a_rejected_file_ends_failed_with_the_old_status_and_detail(
+async def test_a_rejected_file_ends_failed_with_its_status_code_and_message(
     client: AsyncClient, session: AsyncSession
 ) -> None:
     account = await make_account(session)
@@ -115,7 +115,8 @@ async def test_a_rejected_file_ends_failed_with_the_old_status_and_detail(
     body = (await client.get(f"/import-jobs/{job_id}", headers=AUTH)).json()
     assert body["status"] == "failed"
     assert body["error"]["status"] == 422
-    assert "line 2" in body["error"]["detail"]
+    assert body["error"]["code"] == "csv_format"
+    assert "line 2" in body["error"]["message"]
     assert body["result"] is None
     stored = await session.scalar(select(ImportJob.raw_bytes).where(ImportJob.id == job_id))
     assert stored is None
