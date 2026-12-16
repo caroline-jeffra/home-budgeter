@@ -2445,7 +2445,7 @@
     },
     "/v1/accounts/{account_id}/imports": {
       "post": {
-        "description": "Accepts a bank CSV for one account and queues its import in the background.\n\nA new file is answered 202 with the import job and a `Location` to poll; the same file\nalready queued or running returns that job. A file already imported is answered 200\nwith its stored batch at once, and a voided file is a 409.",
+        "description": "Accepts a bank CSV, or for an ICS account a statement PDF, and queues its import.\n\nA new file is answered 202 with the import job and a `Location` to poll; the same file\nalready queued or running returns that job. A file already imported is answered 200\nwith its stored batch at once, and a voided file is a 409. A file sent to an ICS account that\nis not a PDF is a 422 `statement_format`; a PDF that fails a parser check is that 422 in the\njob's error.",
         "operationId": "import_transactions",
         "parameters": [
           {

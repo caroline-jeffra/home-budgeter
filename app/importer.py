@@ -126,16 +126,28 @@ def decode_upload(raw: bytes, bank: BankName) -> TextIO:
         ) from exc
 
 
+PDF_MAGIC = b"%PDF-"
+
+
 async def check_upload(session: AsyncSession, account: Account, raw: bytes) -> ImportResult | None:
     """What an upload can be answered from stored data alone, before any job is made.
 
     Returns the `already_imported` result for a file stored as a live batch, raises a
-    rejection for a voided file or undecodable bytes, and returns None when the file
-    needs importing."""
+    rejection for a voided file, for undecodable bytes (a CSV) or for a file that does not
+    start like a PDF (a statement), and returns None when the file needs importing."""
     stored = await stored_batch_result(session, account, hashlib.sha256(raw).hexdigest())
     if stored is not None:
         return stored
-    decode_upload(raw, BankName(account.bank_name))
+    bank = BankName(account.bank_name)
+    if bank is BankName.ICS:
+        if not raw.startswith(PDF_MAGIC):
+            raise ImportRejected(
+                HTTPStatus.UNPROCESSABLE_ENTITY,
+                ErrorCode.STATEMENT_FORMAT,
+                "An ICS account takes a statement PDF; this file is not a PDF",
+            )
+        return None
+    decode_upload(raw, bank)
     return None
 
 
