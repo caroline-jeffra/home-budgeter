@@ -73,8 +73,10 @@ FOREIGN_SHOPS = (
 )
 CURRENCIES = ("USD", "GBP", "CHF", "SEK", "JPY")
 HOLDER = "Mw. T. Testpersoon"
-VORIG_SALDO = "VORIG SALDO"
-PAYMENT = "IDEAL BETALING, DANK U"
+COLLECTION = "GEINCASSEERD VORIG SALDO"
+"""The monthly collection of the balance owed, as real statements word it."""
+TOP_UP = "IDEAL BETALING, DANK U"
+"""A payment made by iDEAL on top of the collection, as real statements word it."""
 
 
 class Variant(StrEnum):
@@ -90,7 +92,7 @@ class Shape(StrEnum):
 
     STANDARD = "standard"
     TWO_PAGE = "two_page"
-    """Two or more pages, two cards, foreign rows, a refund and a carried credit."""
+    """Two or more pages, two cards, foreign rows, a refund and an iDEAL top-up."""
     CREDIT_BALANCE = "credit_balance"
     ZERO_SPEND = "zero_spend"
     EMPTY_CARD = "empty_card"
@@ -115,7 +117,6 @@ class ModelRow:
     description: str
     amount_cents: int
     foreign: Foreign | None = None
-    carried: bool = False
 
 
 @dataclass(frozen=True)
@@ -143,10 +144,6 @@ class StatementModel:
     @property
     def spending_cents(self) -> int:
         return -sum(row.amount_cents for row in self.rows if row.amount_cents < 0)
-
-    @property
-    def carried_cents(self) -> int:
-        return sum(row.amount_cents for row in self.rows if row.carried)
 
     @property
     def new_balance_cents(self) -> int:
@@ -317,7 +314,6 @@ def expected_statement(model: StatementModel) -> Statement:
             card_identifier=card,
         )
         for row, line_no, card in zip(model.rows, where, cards, strict=True)
-        if not row.carried
     )
     return Statement(
         statement_date=model.statement_date,
@@ -327,7 +323,6 @@ def expected_statement(model: StatementModel) -> Statement:
         payments_cents=model.payments_cents,
         spending_cents=model.spending_cents,
         new_balance_cents=model.new_balance_cents,
-        carried_cents=model.carried_cents,
         rows=parsed,
     )
 
@@ -405,12 +400,10 @@ def make_model(seed: int, shape: Shape = Shape.STANDARD) -> StatementModel:
     due = statement_date - timedelta(days=rng.randint(5, 25))
     account: list[ModelRow] = []
     if previous < 0:
-        account.append(ModelRow(due, due, PAYMENT, -previous))
+        account.append(ModelRow(due, due, COLLECTION, -previous))
     if shape is Shape.TWO_PAGE or (shape is Shape.STANDARD and rng.random() < 0.3):
-        carried_on = statement_date - timedelta(days=30)
-        account.append(
-            ModelRow(carried_on, carried_on, VORIG_SALDO, rng.randint(1, 20_000), carried=True)
-        )
+        topped_on = statement_date - timedelta(days=rng.randint(1, 25))
+        account.append(ModelRow(topped_on, topped_on, TOP_UP, rng.randint(1, 20_000)))
     model = StatementModel(
         statement_date, rng.randint(1, 12), cards, previous, tuple(account), card_rows
     )
@@ -422,7 +415,7 @@ def make_model(seed: int, shape: Shape = Shape.STANDARD) -> StatementModel:
             model.volgnummer,
             cards,
             previous,
-            (*account, ModelRow(due, due, PAYMENT, extra)),
+            (*account, ModelRow(due, due, TOP_UP, extra)),
             card_rows,
         )
     if shape is Shape.TWO_PAGE and rng.random() < 0.5:

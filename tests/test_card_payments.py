@@ -13,8 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import card_payments
 from app.card_payments import (
-    ABN_PAYMENT_PATTERN,
-    ICS_PAYMENT_PATTERN,
+    ABN_PAYMENT_PATTERNS,
+    ICS_PAYMENT_PATTERNS,
     MATCH_WINDOW_DAYS,
     match_card_payments,
     unmatched_card_payments,
@@ -94,7 +94,8 @@ async def _matches(session: AsyncSession) -> int:
 
 
 @pytest.mark.parametrize(
-    ("pattern", "side"), [(ABN_PAYMENT_PATTERN, "abn"), (ICS_PAYMENT_PATTERN, "ics")]
+    ("pattern", "side"),
+    [(p, "abn") for p in ABN_PAYMENT_PATTERNS] + [(p, "ics") for p in ICS_PAYMENT_PATTERNS],
 )
 @pytest.mark.parametrize(
     "dress",
@@ -146,6 +147,17 @@ async def test_amounts_that_differ_are_not_matched(session: AsyncSession) -> Non
 
     assert await match_card_payments(session, [payment.id, received.id]) == 0
     assert await _matches(session) == 0
+
+
+@pytest.mark.parametrize("text", ["GEINCASSEERD VORIG SALDO", "IDEAL BETALING, DANK U"])
+async def test_the_real_collection_and_top_up_wording_match(
+    session: AsyncSession, text: str
+) -> None:
+    abn, ics = await _abn(session), await _ics(session)
+    payment = await _payment(session, abn)
+    received = await _received(session, ics, text=text)
+
+    assert await match_card_payments(session, [payment.id, received.id]) == 1
 
 
 @pytest.mark.parametrize("text", ["Refund Albert Heijn 1234", "CREDITRENTE"])

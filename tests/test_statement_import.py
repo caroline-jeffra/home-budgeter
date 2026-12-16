@@ -12,7 +12,7 @@ from app import ics, statement_import
 from app.errors import StatementChainDetails
 from app.ics import Check, StatementFormatError, parse_statement
 from app.ics_synth import (
-    PAYMENT,
+    COLLECTION,
     SHOPS,
     Variant,
     drop_row,
@@ -386,7 +386,7 @@ async def test_a_statements_payment_row_is_matched_with_the_stored_abn_amro_paym
 ) -> None:
     account_id = await _ics(session)
     model = model_of(5, -43_210)
-    (payment,) = [row for row in model.account_rows if row.description == PAYMENT]
+    (payment,) = [row for row in model.account_rows if row.description == COLLECTION]
     abn = await make_account(session, bank_name=BankName.ABN_AMRO)
     paid = await make_transaction(
         session,

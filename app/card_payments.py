@@ -1,14 +1,15 @@
-"""Matching the monthly ABN AMRO payment to ICS with the statement's matching payment row.
+"""Matching each ABN AMRO payment to ICS with the statement's matching payment row.
 
 The two rows are one transfer: counting both would count the same money twice. A pair is
 matched automatically only when it is unambiguous, and anything else is left for a person:
-a payment with no match shows in `unmatched_card_payments`."""
+a payment with no match shows in `unmatched_card_payments`. A payment is either the monthly
+collection of the balance owed or a top-up paid by iDEAL."""
 
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from sqlalchemy import ColumnElement, and_, func, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,12 +19,13 @@ from app.matches import create_match
 from app.models import Account, BankName, Transaction, TransferMatchRow
 from app.schemas import TransferMatchCreate
 
-ABN_PAYMENT_PATTERN = "international card services"
+ABN_PAYMENT_PATTERNS = ("international card services",)
 """What an ABN AMRO row's text holds when it pays the card, after whitespace and case folding."""
-ICS_PAYMENT_PATTERN = "betaling, dank u"
-"""What an ICS statement's payment row says, after whitespace and case folding: a real
-statement's iDEAL payment reads "IDEAL BETALING, DANK U". Credit interest ("CREDITRENTE") and
-merchant refunds are inflows too, and must not match."""
+ICS_PAYMENT_PATTERNS = ("vorig saldo", "betaling, dank u")
+"""What an ICS statement's payment rows say, after whitespace and case folding. On real
+statements the monthly collection reads "GEINCASSEERD VORIG SALDO" and an iDEAL top-up "IDEAL
+BETALING, DANK U". Credit interest ("CREDITRENTE") and merchant refunds are inflows too, and
+must not match."""
 MATCH_WINDOW_DAYS = 5
 MATCHER_LOCK_CLASS = 7_301
 """The first key of the matcher's advisory lock. The account locks take a single key, and the
@@ -40,23 +42,27 @@ def _like(pattern: str) -> str:
     return "%" + "%".join(pattern.split()) + "%"
 
 
+def _any_like(patterns: tuple[str, ...]) -> ColumnElement[bool]:
+    return or_(*(Transaction.raw_description.ilike(_like(pattern)) for pattern in patterns))
+
+
 def _paid_to_ics(bank: BankName) -> ColumnElement[bool]:
     """The rows of the accounts of `bank` that can be a card payment, before the text check."""
     if bank is BankName.ABN_AMRO:
         return and_(
             Account.bank_name == BankName.ABN_AMRO,
             Transaction.amount_cents < 0,
-            Transaction.raw_description.ilike(_like(ABN_PAYMENT_PATTERN)),
+            _any_like(ABN_PAYMENT_PATTERNS),
         )
     return and_(
         Account.bank_name == BankName.ICS,
         Transaction.amount_cents > 0,
-        Transaction.raw_description.ilike(_like(ICS_PAYMENT_PATTERN)),
+        _any_like(ICS_PAYMENT_PATTERNS),
     )
 
 
 async def _unmatched(
-    session: AsyncSession, bank: BankName, pattern: str, *where: ColumnElement[bool]
+    session: AsyncSession, bank: BankName, patterns: tuple[str, ...], *where: ColumnElement[bool]
 ) -> list[Transaction]:
     """The unmatched rows that pay the card (ABN AMRO) or receive the payment (ICS)."""
     rows = await session.scalars(
@@ -72,7 +78,7 @@ async def _unmatched(
         .order_by(Transaction.id)
         .execution_options(populate_existing=True)
     )
-    return [row for row in rows if pattern in normalized(row.raw_description)]
+    return [row for row in rows if any(p in normalized(row.raw_description) for p in patterns)]
 
 
 async def unmatched_card_payments(
@@ -84,7 +90,7 @@ async def unmatched_card_payments(
     where = []
     if transacted_between is not None:
         where.append(Transaction.transacted_on.between(*transacted_between))
-    return await _unmatched(session, BankName.ABN_AMRO, ABN_PAYMENT_PATTERN, *where)
+    return await _unmatched(session, BankName.ABN_AMRO, ABN_PAYMENT_PATTERNS, *where)
 
 
 @dataclass(frozen=True)
@@ -120,8 +126,8 @@ async def match_card_payments(session: AsyncSession, transaction_ids: Iterable[i
     if not ids:
         return 0
     await session.execute(select(func.pg_advisory_xact_lock(MATCHER_LOCK_CLASS, 0)))
-    payments = await _unmatched(session, BankName.ABN_AMRO, ABN_PAYMENT_PATTERN)
-    received = await _unmatched(session, BankName.ICS, ICS_PAYMENT_PATTERN)
+    payments = await _unmatched(session, BankName.ABN_AMRO, ABN_PAYMENT_PATTERNS)
+    received = await _unmatched(session, BankName.ICS, ICS_PAYMENT_PATTERNS)
     pairs: list[_Pair] = []
     for payment in payments:
         found = _candidates(payment, received)

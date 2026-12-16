@@ -25,8 +25,8 @@ MARCH = [
     LABEL_OWED_TO_OWED,  # 5
     "€ 100,00 Af € 1.110,00 Bij € 1.425,71 Af € 415,71 Af",  # 6
     "Datum Datum Omschrijving Bedrag Munt Bedrag",  # 7
-    "02 mrt. 03 mrt. Incasso betaling 100,00 Bij",  # 8
-    "28 feb. 01 mrt. Terugboeking VORIG SALDO 1.000,00 Bij",  # 9
+    "02 mrt. 03 mrt. IDEAL BETALING, DANK U 100,00 Bij",  # 8
+    "28 feb. 01 mrt. GEINCASSEERD VORIG SALDO 1.000,00 Bij",  # 9
     "Uw Card met als laatste vier cijfers 1234",  # 10
     "Mw. T. Testpersoon",  # 11
     "10 mrt. 11 mrt. ALBERT HEIJN 1234 AMSTERDAM 25,40 Af",  # 12
@@ -56,7 +56,6 @@ def test_a_statement_with_every_line_shape() -> None:
     assert statement.payments_cents == 111_000
     assert statement.spending_cents == 142_571
     assert statement.new_balance_cents == -41_571
-    assert statement.carried_cents == 100_000
     assert [
         (
             row.line_no,
@@ -68,7 +67,8 @@ def test_a_statement_with_every_line_shape() -> None:
         )
         for row in statement.rows
     ] == [
-        (8, None, date(2028, 3, 2), date(2028, 3, 3), 10_000, "Incasso betaling"),
+        (8, None, date(2028, 3, 2), date(2028, 3, 3), 10_000, "IDEAL BETALING, DANK U"),
+        (9, None, date(2028, 2, 28), date(2028, 3, 1), 100_000, "GEINCASSEERD VORIG SALDO"),
         (
             12,
             "1234",

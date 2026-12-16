@@ -10,6 +10,7 @@ from app.ics import parse_statement
 from app.ics_synth import (
     FOOTER,
     PAGE_LINES,
+    TOP_UP,
     Foreign,
     ModelRow,
     Shape,
@@ -119,7 +120,10 @@ def test_no_page_runs_past_its_capacity() -> None:
         (Shape.ZERO_SPEND, lambda m: m.spending_cents == 0),
         (Shape.EMPTY_CARD, lambda m: any(not rows for rows in m.card_rows)),
         (Shape.DECEMBER_ON_JANUARY, lambda m: m.statement_date.month == 1),
-        (Shape.TWO_PAGE, lambda m: m.carried_cents > 0 and len(m.cards) == 2),
+        (
+            Shape.TWO_PAGE,
+            lambda m: any(r.description == TOP_UP for r in m.account_rows) and len(m.cards) == 2,
+        ),
     ],
 )
 @pytest.mark.parametrize("seed", range(8))
@@ -151,11 +155,12 @@ def test_the_spaced_variant_changes_spacing_only() -> None:
     assert any(" " in line for line in spaced)
 
 
-def test_expected_statement_leaves_out_carried_rows_and_counts_them() -> None:
+def test_expected_statement_keeps_the_collection_and_top_up_rows() -> None:
     model: StatementModel = make_model(1, Shape.TWO_PAGE)
     expected = expected_statement(model)
-    assert expected.carried_cents == model.carried_cents > 0
-    assert all("VORIG SALDO" not in row.description for row in expected.rows)
+    descriptions = [row.description for row in expected.rows]
+    assert TOP_UP in descriptions
+    assert len(expected.rows) == len(model.rows)
     assert expected.cards == model.cards
 
 
