@@ -9,8 +9,10 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from sqlalchemy import ColumnElement, and_, func, select
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db import RETRYABLE_LOCK_ERRORS, sqlstate
 from app.errors import ApiError
 from app.matches import create_match
 from app.models import Account, BankName, Transaction, TransferMatchRow
@@ -85,8 +87,10 @@ async def unmatched_card_payments(
 
 @dataclass(frozen=True)
 class _Pair:
-    payment: Transaction
-    received: Transaction
+    """Ids only: a savepoint rollback can expire the ORM rows of an earlier pair."""
+
+    payment_id: int
+    received_id: int
 
 
 def _candidates(row: Transaction, others: Iterable[Transaction]) -> list[Transaction]:
@@ -125,7 +129,7 @@ async def match_card_payments(session: AsyncSession, transaction_ids: Iterable[i
         if len(_candidates(only, payments)) != 1:
             continue
         if payment.id in ids or only.id in ids:
-            pairs.append(_Pair(payment, only))
+            pairs.append(_Pair(payment.id, only.id))
 
     matched = 0
     for pair in pairs:
@@ -133,9 +137,15 @@ async def match_card_payments(session: AsyncSession, transaction_ids: Iterable[i
             async with session.begin_nested():
                 await create_match(
                     session,
-                    TransferMatchCreate(source_id=pair.payment.id, destination_id=pair.received.id),
+                    TransferMatchCreate(source_id=pair.payment_id, destination_id=pair.received_id),
                 )
         except ApiError:
+            continue
+        except DBAPIError as exc:
+            # A concurrent manual match can collide on a row or deadlock with this one; the
+            # savepoint is rolled back, so skip the pair rather than fail the import.
+            if not isinstance(exc, IntegrityError) and sqlstate(exc) not in RETRYABLE_LOCK_ERRORS:
+                raise
             continue
         matched += 1
     return matched

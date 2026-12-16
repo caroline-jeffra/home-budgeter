@@ -19,6 +19,7 @@ from app.importer import (
     AccountBusy,
     ImportRejected,
     already_imported,
+    collision,
     import_csv,
     stored_batch_result,
 )
@@ -197,22 +198,18 @@ async def import_statement(
         )
         await session.flush()
     except IntegrityError as exc:
-        raise ImportRejected(
-            HTTPStatus.CONFLICT,
-            ErrorCode.IMPORT_BUSY,
-            "This statement is already being imported.",
-            transient=True,
+        raise collision(
+            exc, ErrorCode.IMPORT_BUSY, "This statement is already being imported."
         ) from exc
 
     try:
         summary = await import_parsed(session, account, iter(statement.rows), batch.id)
     except IntegrityError as exc:
-        raise ImportRejected(
-            HTTPStatus.CONFLICT,
+        raise collision(
+            exc,
             ErrorCode.IMPORT_CHANGED,
             "A row in this statement collided with a transaction written during the "
             "import. Nothing was imported; retry the upload.",
-            transient=True,
         ) from exc
 
     batch.rows_read = summary.rows_read
@@ -238,7 +235,7 @@ async def import_statement(
         categorized=categorized,
         volgnummer=statement.volgnummer,
         transfers_matched=transfers_matched,
-        unmatched_card_payments=len(await unmatched_card_payments(session)),
+        unmatched_card_payment_count=len(await unmatched_card_payments(session)),
     )
 
 

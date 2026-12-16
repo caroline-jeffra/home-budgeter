@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncGenerator
 
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.config import settings
@@ -15,6 +16,13 @@ CONNECTION_OPTIONS = f"{CONNECTION_TIMEOUTS} -c timezone=UTC"
 # Lock wait cut short by `lock_timeout`, and a deadlock the database broke by picking a loser.
 RETRYABLE_LOCK_ERRORS = frozenset({"55P03", "40P01"})
 LOCK_CONFLICT_DETAIL = "Another request is changing this data; retry in a moment."
+UNIQUE_VIOLATION = "23505"
+
+
+def sqlstate(exc: DBAPIError) -> str | None:
+    """The SQLSTATE the database answered with, None when the driver gave none."""
+    return getattr(exc.orig, "sqlstate", None)
+
 
 engine = create_async_engine(
     settings.database_url,

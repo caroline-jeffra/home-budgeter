@@ -368,9 +368,10 @@ class ImportResult(BaseModel):
     """The outcome of a CSV or statement import.
 
     `volgnummer` is the statement's sequence number, null for a CSV. `transfers_matched` counts
-    the ICS payments this import matched as transfers, and `unmatched_card_payments` the ABN AMRO
-    payments to ICS still unmatched after it. For a statement, `gaps_opened` and `gaps_closed`
-    are null and `disagreements` is empty: its rows carry no running balance."""
+    the ICS payments this import matched as transfers, and `unmatched_card_payment_count` the
+    ABN AMRO payments to ICS still unmatched after it, counted now even on an
+    `already_imported` result. For a statement, `gaps_opened` and `gaps_closed` are null and
+    `disagreements` is empty: its rows carry no running balance."""
 
     account_id: Id
     rows_read: int
@@ -386,7 +387,7 @@ class ImportResult(BaseModel):
     categorized: int
     volgnummer: int | None = None
     transfers_matched: int = 0
-    unmatched_card_payments: int = 0
+    unmatched_card_payment_count: int = 0
 
 
 class ImportJobError(BaseModel):

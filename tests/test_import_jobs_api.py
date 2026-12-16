@@ -308,7 +308,7 @@ async def test_a_stored_result_without_the_statement_fields_reads_with_their_def
     account = await make_account(session)
     batch = await make_import_batch(session, account)
     old = result_for(account.id, batch.id)
-    for key in ("volgnummer", "transfers_matched", "unmatched_card_payments"):
+    for key in ("volgnummer", "transfers_matched", "unmatched_card_payment_count"):
         del old[key]
     job = await make_import_job(
         session,
@@ -326,7 +326,7 @@ async def test_a_stored_result_without_the_statement_fields_reads_with_their_def
     assert (
         body["result"]["volgnummer"],
         body["result"]["transfers_matched"],
-        body["result"]["unmatched_card_payments"],
+        body["result"]["unmatched_card_payment_count"],
     ) == (None, 0, 0)
 
 

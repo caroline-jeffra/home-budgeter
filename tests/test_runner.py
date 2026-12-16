@@ -120,7 +120,7 @@ async def test_a_valid_file_succeeds_with_the_endpoints_body(session: AsyncSessi
         "categorized": 0,
         "volgnummer": None,
         "transfers_matched": 0,
-        "unmatched_card_payments": 0,
+        "unmatched_card_payment_count": 0,
     }
     assert job.import_batch_id == job.result["batch_id"]
     assert job.error is None
@@ -364,7 +364,7 @@ async def test_a_statement_timeout_is_retried_with_a_500(session: AsyncSession) 
 async def test_a_row_collision_is_retried_with_a_409(session: AsyncSession) -> None:
     account = await make_account(session, bank_name="abn_amro")
     account_id = account.id
-    collision = IntegrityError("INSERT", {}, Exception("duplicate key"))
+    collision = IntegrityError("INSERT", {}, FakeDriverError("23505"))
     importer = partial(import_csv, rows_importer=raising(collision))
 
     outcome, job = await run_upload(session, account_id, csv_bytes(TWO_ROWS), importer=importer)
@@ -520,6 +520,46 @@ async def test_a_stray_value_error_takes_the_retry_path_and_is_stored_as_interna
         "details": None,
     }
     assert await stored(session, account_id) == (0, 0)
+
+
+@pytest.mark.parametrize("sqlstate", ["23514", "23503", None])
+async def test_an_integrity_error_other_than_a_collision_fails_for_good_with_a_500(
+    session: AsyncSession, sqlstate: str | None
+) -> None:
+    account = await make_account(session, bank_name="abn_amro")
+    account_id = account.id
+    orig = Exception("check") if sqlstate is None else FakeDriverError(sqlstate)
+    importer = partial(import_csv, rows_importer=raising(IntegrityError("INSERT", {}, orig)))
+
+    outcome, job = await run_upload(session, account_id, csv_bytes(TWO_ROWS), importer=importer)
+
+    assert outcome is RunOutcome.FAILED
+    assert (job.status, job.failures) == (FAILED, 0)
+    assert job.error == {
+        "status": 500,
+        "code": "internal",
+        "message": INTERNAL_MESSAGE,
+        "details": None,
+    }
+    assert await stored(session, account_id) == (0, 0)
+
+
+async def test_a_value_a_statement_cannot_store_fails_with_statement_format(
+    session: AsyncSession,
+) -> None:
+    account = await make_account(session, bank_name="ics")
+    account_id = account.id
+
+    async def refuse(*args: object) -> None:
+        raise DataError("INSERT INTO transactions", ROW_VALUES, Exception("NUL"))
+
+    outcome, job = await run_upload(
+        session, account_id, b"%PDF-1.7 statement", importer=refuse, filename="statement.pdf"
+    )
+
+    assert outcome is RunOutcome.FAILED
+    assert job.error is not None
+    assert (job.error["status"], job.error["code"]) == (422, "statement_format")
 
 
 @pytest.mark.parametrize(

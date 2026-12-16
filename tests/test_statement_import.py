@@ -400,7 +400,7 @@ async def test_a_statements_payment_row_is_matched_with_the_stored_abn_amro_paym
 
     result = await _import(session, account_id, pdf_for(model))
 
-    assert (result.transfers_matched, result.unmatched_card_payments) == (1, 0)
+    assert (result.transfers_matched, result.unmatched_card_payment_count) == (1, 0)
     match = await session.scalar(select(TransferMatch))
     assert match is not None and match.source_id == paid_id
 
@@ -412,4 +412,25 @@ async def test_a_statement_with_no_stored_payment_reports_nothing_matched(
 
     result = await _import(session, account_id, pdf_for(model_of(5, -43_210)))
 
-    assert (result.transfers_matched, result.unmatched_card_payments) == (0, 0)
+    assert (result.transfers_matched, result.unmatched_card_payment_count) == (0, 0)
+
+
+async def test_an_already_imported_result_counts_the_unmatched_payments_now(
+    session: AsyncSession,
+) -> None:
+    account_id = await _ics(session)
+    pdf = pdf_for(model_of(5, -43_210))
+    await _import(session, account_id, pdf)
+    abn = await make_account(session, bank_name=BankName.ABN_AMRO)
+    await make_transaction(
+        session,
+        abn,
+        amount_cents=-99_999,
+        description="SEPA Incasso International Card Services BV",
+        raw_description="SEPA Incasso International Card Services BV",
+    )
+
+    again = await _import(session, account_id, pdf)
+
+    assert again.already_imported is True
+    assert (again.transfers_matched, again.unmatched_card_payment_count) == (0, 1)

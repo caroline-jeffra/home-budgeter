@@ -1268,7 +1268,7 @@
         "type": "string"
       },
       "ImportResult": {
-        "description": "The outcome of a CSV or statement import.\n\n`volgnummer` is the statement's sequence number, null for a CSV. `transfers_matched` counts\nthe ICS payments this import matched as transfers, and `unmatched_card_payments` the ABN AMRO\npayments to ICS still unmatched after it. For a statement, `gaps_opened` and `gaps_closed`\nare null and `disagreements` is empty: its rows carry no running balance.",
+        "description": "The outcome of a CSV or statement import.\n\n`volgnummer` is the statement's sequence number, null for a CSV. `transfers_matched` counts\nthe ICS payments this import matched as transfers, and `unmatched_card_payment_count` the\nABN AMRO payments to ICS still unmatched after it, counted now even on an\n`already_imported` result. For a statement, `gaps_opened` and `gaps_closed` are null and\n`disagreements` is empty: its rows carry no running balance.",
         "properties": {
           "account_id": {
             "maximum": 2147483647.0,
@@ -1355,9 +1355,9 @@
             "title": "Transfers Matched",
             "type": "integer"
           },
-          "unmatched_card_payments": {
+          "unmatched_card_payment_count": {
             "default": 0,
-            "title": "Unmatched Card Payments",
+            "title": "Unmatched Card Payment Count",
             "type": "integer"
           },
           "volgnummer": {

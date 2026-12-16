@@ -1,6 +1,7 @@
 """The CSV import itself, free of HTTP: one function, one transaction, the caller commits it."""
 
 import hashlib
+import logging
 from collections.abc import Awaitable, Callable
 from http import HTTPStatus
 from typing import TextIO
@@ -11,7 +12,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.card_payments import match_card_payments, unmatched_card_payments
 from app.continuity import chain_breaks, classify, overlap_window
-from app.errors import BalanceConflict, BalanceConflictItem, ErrorCode, ErrorDetails
+from app.db import UNIQUE_VIOLATION, sqlstate
+from app.errors import (
+    INTERNAL_MESSAGE,
+    BalanceConflict,
+    BalanceConflictItem,
+    ErrorCode,
+    ErrorDetails,
+    log_unexpected,
+)
 from app.ingest import (
     NORMALIZER_VERSION,
     PROFILES,
@@ -25,6 +34,8 @@ from app.models import Account, BankName, ImportBatch, Transaction
 from app.models import Statement as StoredStatement
 from app.rules import apply_rules
 from app.schemas import ImportResult
+
+logger = logging.getLogger(__name__)
 
 
 class ImportRejected(Exception):
@@ -92,7 +103,10 @@ async def stored_batch_result(
 async def already_imported(
     session: AsyncSession, account: Account, batch: ImportBatch
 ) -> ImportResult:
-    """The `already_imported` result for a stored batch, with its statement's `volgnummer`."""
+    """The `already_imported` result for a stored batch, with its statement's `volgnummer`.
+
+    Nothing is matched again, so `transfers_matched` is 0, but the unmatched card payments are
+    counted now: a re-upload still shows a missing statement."""
     volgnummer = await session.scalar(
         select(StoredStatement.volgnummer).where(StoredStatement.import_batch_id == batch.id)
     )
@@ -110,6 +124,7 @@ async def already_imported(
         disagreements=None,
         categorized=0,
         volgnummer=volgnummer,
+        unmatched_card_payment_count=len(await unmatched_card_payments(session)),
     )
 
 
@@ -124,6 +139,18 @@ def decode_upload(raw: bytes, bank: BankName) -> TextIO:
             ErrorCode.CSV_ENCODING,
             f"File is neither UTF-8 nor {profile.fallback_encoding or 'a known fallback'}",
         ) from exc
+
+
+def collision(exc: IntegrityError, code: ErrorCode, detail: str) -> ImportRejected:
+    """The rejection for an integrity error during an import.
+
+    A unique violation is a concurrent write the next attempt can get past, so it is the
+    transient `code`. Any other violation is the same on every attempt, so it fails for good
+    as an internal error, logged without any value of the file."""
+    if sqlstate(exc) == UNIQUE_VIOLATION:
+        return ImportRejected(HTTPStatus.CONFLICT, code, detail, transient=True)
+    log_unexpected(logger, "import hit an integrity violation", exc)
+    return ImportRejected(HTTPStatus.INTERNAL_SERVER_ERROR, ErrorCode.INTERNAL, INTERNAL_MESSAGE)
 
 
 PDF_MAGIC = b"%PDF-"
@@ -209,12 +236,7 @@ async def import_csv(
     try:
         await session.flush()
     except IntegrityError as exc:
-        raise ImportRejected(
-            HTTPStatus.CONFLICT,
-            ErrorCode.IMPORT_BUSY,
-            "This file is already being imported.",
-            transient=True,
-        ) from exc
+        raise collision(exc, ErrorCode.IMPORT_BUSY, "This file is already being imported.") from exc
 
     before = await chain_breaks(session, account.id)
     try:
@@ -228,12 +250,11 @@ async def import_csv(
             HTTPStatus.UNPROCESSABLE_ENTITY, ErrorCode.CSV_FORMAT, str(exc)
         ) from exc
     except IntegrityError as exc:
-        raise ImportRejected(
-            HTTPStatus.CONFLICT,
+        raise collision(
+            exc,
             ErrorCode.IMPORT_CHANGED,
             "A row in this file collided with a transaction written during the "
             "import. Nothing was imported; retry the upload.",
-            transient=True,
         ) from exc
     if summary.rows_read == 0:
         raise ImportRejected(
@@ -287,5 +308,5 @@ async def import_csv(
         disagreements=list(summary.disagreements),
         categorized=categorized,
         transfers_matched=transfers_matched,
-        unmatched_card_payments=len(await unmatched_card_payments(session)),
+        unmatched_card_payment_count=len(await unmatched_card_payments(session)),
     )

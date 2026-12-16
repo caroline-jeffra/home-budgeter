@@ -6,9 +6,12 @@ from datetime import date, timedelta
 from typing import Any
 
 import pytest
+from psycopg.errors import DeadlockDetected, UndefinedColumn, UniqueViolation
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import card_payments
 from app.card_payments import (
     ABN_PAYMENT_PATTERN,
     ICS_PAYMENT_PATTERN,
@@ -244,6 +247,45 @@ async def test_a_pair_that_cannot_be_matched_is_skipped_uncounted(session: Async
     assert await _matches(session) == 0
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        IntegrityError("INSERT", {}, UniqueViolation()),
+        OperationalError("SELECT", {}, DeadlockDetected()),
+    ],
+)
+async def test_a_concurrent_collision_or_deadlock_skips_the_pair(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    abn, ics = await _abn(session), await _ics(session)
+    payment = await _payment(session, abn)
+    await _received(session, ics)
+
+    async def collide(*args: object) -> None:
+        raise error
+
+    monkeypatch.setattr(card_payments, "create_match", collide)
+
+    assert await match_card_payments(session, [payment.id]) == 0
+    assert [row.id for row in await unmatched_card_payments(session)] == [payment.id]
+
+
+async def test_any_other_database_error_from_matching_is_raised(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    abn, ics = await _abn(session), await _ics(session)
+    payment = await _payment(session, abn)
+    await _received(session, ics)
+
+    async def broken(*args: object) -> None:
+        raise ProgrammingError("INSERT", {}, UndefinedColumn())
+
+    monkeypatch.setattr(card_payments, "create_match", broken)
+
+    with pytest.raises(ProgrammingError):
+        await match_card_payments(session, [payment.id])
+
+
 async def test_unmatched_payments_can_be_limited_to_a_range_of_dates(
     session: AsyncSession,
 ) -> None:
@@ -276,7 +318,11 @@ async def test_an_abn_amro_import_matches_a_stored_ics_payment(session: AsyncSes
         session, abn.id, _abn_csv("20260808", 15_000, PAYMENT_WORDING), "export.csv"
     )
 
-    assert (result.inserted, result.transfers_matched, result.unmatched_card_payments) == (1, 1, 0)
+    assert (result.inserted, result.transfers_matched, result.unmatched_card_payment_count) == (
+        1,
+        1,
+        0,
+    )
     taken = await session.scalar(
         select(func.count())
         .select_from(TransferMatchRow)
@@ -294,7 +340,11 @@ async def test_an_abn_amro_import_with_no_stored_statement_reports_the_unmatched
         session, abn.id, _abn_csv("20260808", 15_000, PAYMENT_WORDING), "export.csv"
     )
 
-    assert (result.inserted, result.transfers_matched, result.unmatched_card_payments) == (1, 0, 1)
+    assert (result.inserted, result.transfers_matched, result.unmatched_card_payment_count) == (
+        1,
+        0,
+        1,
+    )
 
 
 async def test_an_import_succeeds_when_the_stored_payment_is_already_matched(
@@ -309,7 +359,11 @@ async def test_an_import_succeeds_when_the_stored_payment_is_already_matched(
         session, abn.id, _abn_csv("20260808", 15_000, PAYMENT_WORDING), "export.csv"
     )
 
-    assert (result.inserted, result.transfers_matched, result.unmatched_card_payments) == (1, 0, 1)
+    assert (result.inserted, result.transfers_matched, result.unmatched_card_payment_count) == (
+        1,
+        0,
+        1,
+    )
 
 
 async def test_two_sessions_each_inserting_one_side_match_exactly_once(

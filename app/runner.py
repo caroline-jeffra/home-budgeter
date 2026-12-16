@@ -84,7 +84,10 @@ async def run_claimed(
         await session.rollback()
         return RunOutcome.LOST
 
+    bank: BankName | None = None
     try:
+        # Read before the import, inside this `try`, so the failure path below needs no query.
+        bank = await session.scalar(select(Account.bank_name).where(Account.id == row.account_id))
         result = await importer(session, row.account_id, row.raw_bytes, row.filename)
         if not await succeed_job(session, claimed, result):
             await session.rollback()
@@ -109,7 +112,6 @@ async def run_claimed(
         # The database refused a value in the file itself; another attempt cannot help.
         await session.rollback()
         log_unexpected(logger, "import job hit a value the database refused", exc)
-        bank = await session.scalar(select(Account.bank_name).where(Account.id == row.account_id))
         code = ErrorCode.STATEMENT_FORMAT if bank == BankName.ICS else ErrorCode.CSV_FORMAT
         failed = await fail_job(session, claimed, 422, code, UNSTORABLE_VALUE_DETAIL)
         outcome = RunOutcome.FAILED if failed else RunOutcome.LOST

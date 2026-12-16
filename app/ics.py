@@ -117,10 +117,11 @@ class Statement:
 def extract_lines(pdf: bytes) -> list[str]:
     """One entry per non-blank text line of the PDF, in page order, otherwise unchanged.
 
-    Raises `StatementFormatError(Check.UNREADABLE)` for bytes pdfium cannot read."""
+    Raises `StatementFormatError(Check.UNREADABLE)` for bytes pdfium cannot read, whatever
+    pdfium raises: a hostile file can fail in ways `PdfiumError` does not cover."""
     try:
         return _extract_lines(pdf)
-    except pdfium.PdfiumError:
+    except Exception:
         pass
     # Raised outside the `except`, so the error has no `__context__` holding the original.
     raise StatementFormatError(Check.UNREADABLE)
@@ -336,7 +337,10 @@ def _find_header(text: list[str]) -> tuple[date, int]:
     """The statement date and volgnummer, from the line after the first label row."""
     for index, line in enumerate(text[:-1]):
         if _HEADER_LABEL.search(line) and (found := _HEADER_VALUE.fullmatch(text[index + 1])):
-            parsed = date(int(found["year"]), _month(found["month"]), int(found["day"]))
+            try:
+                parsed = date(int(found["year"]), _month(found["month"]), int(found["day"]))
+            except ValueError:
+                break
             return parsed, int(found["volgnummer"])
     raise StatementFormatError(Check.HEADER)
 

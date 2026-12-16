@@ -39,7 +39,7 @@ from app.budget import (
 )
 from app.categories import read_for_use, require_active
 from app.continuity import chain_breaks
-from app.db import get_session
+from app.db import UNIQUE_VIOLATION, get_session
 from app.errors import (
     COMPATIBILITY_RULE,
     ApiError,
@@ -187,7 +187,6 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 # SQLSTATEs `create_transaction` answers for; anything else is not the caller's doing.
 FOREIGN_KEY_VIOLATION = "23503"
-UNIQUE_VIOLATION = "23505"
 
 
 @app.get("/health")
