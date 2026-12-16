@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.card_payments import match_card_payments, unmatched_card_payments
 from app.continuity import chain_breaks, classify, overlap_window
 from app.errors import BalanceConflict, BalanceConflictItem, ErrorCode, ErrorDetails
 from app.ingest import (
@@ -20,7 +21,7 @@ from app.ingest import (
     import_rows,
     open_text,
 )
-from app.models import Account, BankName, ImportBatch
+from app.models import Account, BankName, ImportBatch, Transaction
 from app.rules import apply_rules
 from app.schemas import ImportResult
 
@@ -244,6 +245,10 @@ async def import_csv(
     batch.cosmetic_matches = summary.cosmetic
     batch.real_disagreements = len(summary.disagreements)
     categorized = await apply_rules(session, import_batch_id=batch.id)
+    imported = await session.scalars(
+        select(Transaction.id).where(Transaction.import_batch_id == batch.id)
+    )
+    transfers_matched = await match_card_payments(session, imported.all())
     return ImportResult(
         account_id=account.id,
         rows_read=batch.rows_read,
@@ -257,4 +262,6 @@ async def import_csv(
         real_disagreements=batch.real_disagreements,
         disagreements=list(summary.disagreements),
         categorized=categorized,
+        transfers_matched=transfers_matched,
+        unmatched_card_payments=len(await unmatched_card_payments(session)),
     )
