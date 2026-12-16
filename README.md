@@ -307,6 +307,7 @@ To run locally, the following are required:
 - Docker with Compose 2.1.1 or later
 - make
 - openssl
+- Node (the version in `frontend/.nvmrc`) and npm, for the dev frontend only
 
 **Setup**
 
@@ -341,8 +342,30 @@ A file that already exists is never overwritten, so running `make dev` again cha
 | `make test` | Runs pytest only |
 | `make run` | Starts the development server with reload |
 | `make worker` | Runs the background import worker (`python -m app.worker`); uploads stay queued until one is running |
+| `make frontend` | Starts the dev frontend (Vite) on http://localhost:5173, installing its dependencies first if needed |
+| `make types` | Regenerates the frontend's API types (`frontend/src/api/schema.d.ts`) from `openapi.json` |
 
 Each of `db`, `migrate`, `check`, `test`, `run` and `worker` creates any missing generated file and runs the `.env` check first. After `make run`, the API is available at http://localhost:8000/docs
+
+**The dev frontend**
+
+`frontend/` is a small Vite, React and TypeScript app that proves the API contract end to end: a token form and a list of accounts. Run the API and the frontend together, each in its own terminal:
+
+```bash
+make run        # the API on http://localhost:8000
+make frontend   # the dev frontend on http://localhost:5173
+```
+
+Open http://localhost:5173 and paste the `API_TOKEN` from `.env` into the form. The token is kept in `localStorage` and sent as `Authorization: Bearer <token>`. A `401` clears it and returns to the form, and Sign out clears it too. Vite proxies `/v1` and `/health` to the API on `127.0.0.1:8000`, so the app calls the same paths in development and production.
+
+The types in `frontend/src/api/schema.d.ts` are generated from the committed `openapi.json`. After an API change, regenerate the contract and then the types, and commit both:
+
+```bash
+uv run python scripts/export_openapi.py
+make types
+```
+
+CI's `frontend` job runs `npm run check:types`, which fails when the generated file differs from what `openapi.json` produces. The other scripts, run from `frontend/`, are `npm run typecheck`, `npm test` and `npm run build`.
 
 **Setup problems**
 
@@ -357,3 +380,14 @@ When deploying, spin up the api, the worker, Postgres and Caddy on the server.
 ```bash
 docker compose up -d
 ```
+
+Caddy serves the built frontend at `/` with a fallback to the index page for deep links, and proxies `/v1/*`, `/health`, `/docs`, `/redoc` and `/openapi.json` to the API. Its image is built from `frontend/Dockerfile` by `docker compose build`, so the deploy needs no separate frontend step. The dev frontend is public at the domain root and shows nothing without a valid token.
+
+The deploy job tags the Caddy image `home-budgeter-caddy:last-good` only after the deploy gate passes. To roll the frontend back to it, run this on the server:
+
+```bash
+docker tag home-budgeter-caddy:last-good home-budgeter-caddy:latest
+docker compose up -d --no-build caddy
+```
+
+If the npm build is broken and the API needs a hotfix, deploy the backend by hand with `docker compose build api worker` and `docker compose up -d api worker`.
