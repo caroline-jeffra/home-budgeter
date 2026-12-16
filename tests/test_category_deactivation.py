@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models import Category, CategoryKind, PeriodState
+from tests.error_helpers import details_of, error_of
 from tests.factories import (
     make_account,
     make_budget_allocation,
@@ -47,7 +48,7 @@ async def test_categorizing_into_a_deactivated_category_is_409_naming_it(
     )
 
     assert response.status_code == 409
-    assert "Retired" in response.json()["detail"]
+    assert "Retired" in error_of(response).message
     await session.refresh(row)
     assert row.category_id is None
 
@@ -65,7 +66,7 @@ async def test_a_rule_for_a_deactivated_category_is_409_naming_it(
     )
 
     assert response.status_code == 409
-    assert "Retired" in response.json()["detail"]
+    assert "Retired" in error_of(response).message
 
 
 async def test_an_allocation_for_a_deactivated_category_is_409_naming_it(
@@ -78,7 +79,7 @@ async def test_an_allocation_for_a_deactivated_category_is_409_naming_it(
     response = await _put_allocation(client, "2026-05", category.id)
 
     assert response.status_code == 409
-    assert "Retired" in response.json()["detail"]
+    assert "Retired" in error_of(response).message
 
 
 async def test_a_closed_period_answers_before_the_deactivated_category(
@@ -91,7 +92,7 @@ async def test_a_closed_period_answers_before_the_deactivated_category(
     response = await _put_allocation(client, "2026-05", category.id)
 
     assert response.status_code == 409
-    assert "closed" in response.json()["detail"]
+    assert "closed" in error_of(response).message
 
 
 async def test_an_unknown_category_is_still_404_on_allocation(
@@ -198,10 +199,10 @@ async def test_creating_a_transaction_in_a_deactivated_category_is_409(
     )
 
     assert response.status_code == 409
-    assert "Retired" in response.json()["detail"]
+    assert "Retired" in error_of(response).message
 
 
-async def test_creating_a_transaction_in_an_unknown_category_is_still_400(
+async def test_creating_a_transaction_in_an_unknown_category_is_an_unknown_reference(
     client: AsyncClient, session: AsyncSession
 ) -> None:
     account = await make_account(session)
@@ -210,7 +211,8 @@ async def test_creating_a_transaction_in_an_unknown_category_is_still_400(
         "/transactions", json=_new_transaction(account.id, 999_999), headers=AUTH
     )
 
-    assert response.status_code == 400
+    assert (response.status_code, error_of(response).code) == (422, "unknown_reference")
+    assert details_of(response)[0]["loc"] == ["body", "category_id"]
 
 
 async def test_a_refused_idempotent_create_can_succeed_after_reactivation(

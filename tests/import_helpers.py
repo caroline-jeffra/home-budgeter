@@ -38,17 +38,24 @@ async def upload_and_run(
     Answers the upload gave from stored data (200, 400, 404, 409, 413, 422) come back as
     they are. A queued upload must answer 202 with a `Location`; the job is run once, and
     what comes back is the result with status 200, or the job's error with its stored
-    status and a `detail`, exactly what the old synchronous endpoint answered."""
-    response = await client.post(f"/accounts/{account_id}/import", files=files, headers=AUTH)
+    status in the error envelope."""
+    response = await client.post(f"/accounts/{account_id}/imports", files=files, headers=AUTH)
     if response.status_code != 202:
         return response
     job = response.json()
-    assert response.headers["Location"] == f"/import-jobs/{job['id']}"
+    location = response.headers["Location"]
+    assert location == f"/v1/import-jobs/{job['id']}"
     assert job["status"] == "queued"
     await run_next(session, job["id"], importer=importer)
-    read = await client.get(response.headers["Location"], headers=AUTH)
+    # The client sits at `/v1`, so the path is followed without that prefix; the tests of the
+    # `Location` header itself follow the full value with the root client.
+    read = await client.get(location.removeprefix("/v1"), headers=AUTH)
     job = read.json()
     if job["result"] is not None:
         return Response(200, json=job["result"])
     assert job["error"] is not None, job
-    return Response(job["error"]["status"], json={"detail": job["error"]["detail"]})
+    error = job["error"]
+    return Response(
+        error["status"],
+        json={"error": {k: error[k] for k in ("code", "message", "details")}},
+    )

@@ -2,23 +2,23 @@
 
 from httpx import AsyncClient
 
-SPLITS = "/transactions/{transaction_id}/splits"
-SPLIT = "/transactions/{transaction_id}/splits/{split_id}"
+SPLITS = "/v1/transactions/{transaction_id}/splits"
+SPLIT = "/v1/transactions/{transaction_id}/splits/{split_id}"
 
 
 async def test_each_new_route_has_a_response_model_and_its_error_responses(
-    client: AsyncClient,
+    root_client: AsyncClient,
 ) -> None:
-    spec = (await client.get("/openapi.json")).json()
+    spec = (await root_client.get("/openapi.json")).json()
     routes = [
         (SPLITS, "get", "200", {"404"}),
         (SPLITS, "post", "201", {"404", "409", "422"}),
         (SPLIT, "patch", "200", {"404", "409", "422"}),
         (SPLIT, "delete", "200", {"404", "409", "422"}),
-        ("/transactions", "post", "201", {"400", "409", "422"}),
-        ("/transfer-matches", "post", "201", {"404", "409", "422"}),
-        ("/transfer-matches", "get", "200", set()),
-        ("/transfer-matches/{match_id}", "delete", "204", {"404"}),
+        ("/v1/transactions", "post", "201", {"409", "422"}),
+        ("/v1/transfer-matches", "post", "201", {"404", "409", "422"}),
+        ("/v1/transfer-matches", "get", "200", set()),
+        ("/v1/transfer-matches/{match_id}", "delete", "204", {"404"}),
     ]
 
     for path, method, success, errors in routes:

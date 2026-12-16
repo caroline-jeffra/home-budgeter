@@ -1,0 +1,5180 @@
+{
+  "components": {
+    "schemas": {
+      "AccountCreate": {
+        "description": "Fields accepted when creating an account.",
+        "properties": {
+          "bank_name": {
+            "$ref": "#/components/schemas/BankName"
+          },
+          "iban": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Iban"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "bank_name"
+        ],
+        "title": "AccountCreate",
+        "type": "object"
+      },
+      "AccountRead": {
+        "description": "An account as returned to the client.",
+        "properties": {
+          "bank_name": {
+            "$ref": "#/components/schemas/BankName"
+          },
+          "iban": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Iban"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "bank_name",
+          "iban"
+        ],
+        "title": "AccountRead",
+        "type": "object"
+      },
+      "AllocationImbalanceDetails": {
+        "description": "How far a budget period's allocations are from its expected income.",
+        "properties": {
+          "allocated_cents": {
+            "title": "Allocated Cents",
+            "type": "integer"
+          },
+          "difference_cents": {
+            "title": "Difference Cents",
+            "type": "integer"
+          },
+          "expected_income_cents": {
+            "title": "Expected Income Cents",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_income_cents",
+          "allocated_cents",
+          "difference_cents"
+        ],
+        "title": "AllocationImbalanceDetails",
+        "type": "object"
+      },
+      "AllocationRead": {
+        "description": "What one category is allocated in a period.",
+        "properties": {
+          "allocated_cents": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
+            "title": "Allocated Cents",
+            "type": "integer"
+          },
+          "category_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Category Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "category_id",
+          "allocated_cents"
+        ],
+        "title": "AllocationRead",
+        "type": "object"
+      },
+      "AllocationSet": {
+        "description": "The amount to allocate to a category in a period.",
+        "properties": {
+          "allocated_cents": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
+            "title": "Allocated Cents",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "allocated_cents"
+        ],
+        "title": "AllocationSet",
+        "type": "object"
+      },
+      "BalanceConflictDetails": {
+        "description": "The days where a file's opening balance disagrees with the stored chain.",
+        "properties": {
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/BalanceConflictItem"
+            },
+            "title": "Conflicts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "conflicts"
+        ],
+        "title": "BalanceConflictDetails",
+        "type": "object"
+      },
+      "BalanceConflictItem": {
+        "description": "One day where the file's opening balance disagrees with the stored chain.",
+        "properties": {
+          "actual_before_cents": {
+            "title": "Actual Before Cents",
+            "type": "integer"
+          },
+          "booked_on": {
+            "format": "date",
+            "title": "Booked On",
+            "type": "string"
+          },
+          "expected_before_cents": {
+            "title": "Expected Before Cents",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "booked_on",
+          "expected_before_cents",
+          "actual_before_cents"
+        ],
+        "title": "BalanceConflictItem",
+        "type": "object"
+      },
+      "BankName": {
+        "description": "Banks transactions are imported from. The value is the stored `accounts.bank_name`.",
+        "enum": [
+          "abn_amro",
+          "ics"
+        ],
+        "title": "BankName",
+        "type": "string"
+      },
+      "Body_import_transactions": {
+        "properties": {
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_import_transactions",
+        "type": "object"
+      },
+      "BudgetPeriodActivated": {
+        "description": "An activated period, with the keys of the earlier periods its activation closed.",
+        "properties": {
+          "allocated_total_cents": {
+            "title": "Allocated Total Cents",
+            "type": "integer"
+          },
+          "allocations": {
+            "items": {
+              "$ref": "#/components/schemas/AllocationRead"
+            },
+            "title": "Allocations",
+            "type": "array"
+          },
+          "balanced": {
+            "title": "Balanced",
+            "type": "boolean"
+          },
+          "closed_periods": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Closed Periods",
+            "type": "array"
+          },
+          "expected_income_cents": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
+            "title": "Expected Income Cents",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "period": {
+            "title": "Period",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PeriodState"
+          }
+        },
+        "required": [
+          "id",
+          "period",
+          "state",
+          "expected_income_cents",
+          "allocations",
+          "allocated_total_cents",
+          "balanced",
+          "closed_periods"
+        ],
+        "title": "BudgetPeriodActivated",
+        "type": "object"
+      },
+      "BudgetPeriodCreate": {
+        "description": "Fields accepted when creating a budget period; `period` is a `YYYY-MM` key.",
+        "properties": {
+          "expected_income_cents": {
+            "default": 0,
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
+            "title": "Expected Income Cents",
+            "type": "integer"
+          },
+          "period": {
+            "pattern": "^(19|20|21)[0-9]{2}-(0[1-9]|1[0-2])$",
+            "title": "Period",
+            "type": "string"
+          }
+        },
+        "required": [
+          "period"
+        ],
+        "title": "BudgetPeriodCreate",
+        "type": "object"
+      },
+      "BudgetPeriodDetail": {
+        "description": "A period with its allocations, their total, and whether they sum to expected income.",
+        "properties": {
+          "allocated_total_cents": {
+            "title": "Allocated Total Cents",
+            "type": "integer"
+          },
+          "allocations": {
+            "items": {
+              "$ref": "#/components/schemas/AllocationRead"
+            },
+            "title": "Allocations",
+            "type": "array"
+          },
+          "balanced": {
+            "title": "Balanced",
+            "type": "boolean"
+          },
+          "expected_income_cents": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
+            "title": "Expected Income Cents",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "period": {
+            "title": "Period",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PeriodState"
+          }
+        },
+        "required": [
+          "id",
+          "period",
+          "state",
+          "expected_income_cents",
+          "allocations",
+          "allocated_total_cents",
+          "balanced"
+        ],
+        "title": "BudgetPeriodDetail",
+        "type": "object"
+      },
+      "BudgetPeriodRead": {
+        "description": "A budget period as returned to the client.",
+        "properties": {
+          "expected_income_cents": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
+            "title": "Expected Income Cents",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "period": {
+            "title": "Period",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PeriodState"
+          }
+        },
+        "required": [
+          "id",
+          "period",
+          "state",
+          "expected_income_cents"
+        ],
+        "title": "BudgetPeriodRead",
+        "type": "object"
+      },
+      "BudgetPeriodUpdate": {
+        "description": "The expected income to set on a budget period.",
+        "properties": {
+          "expected_income_cents": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
+            "title": "Expected Income Cents",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_income_cents"
+        ],
+        "title": "BudgetPeriodUpdate",
+        "type": "object"
+      },
+      "BudgetStatus": {
+        "description": "How a month stands, computed from its transactions by transaction date.",
+        "properties": {
+          "allocated_total_cents": {
+            "title": "Allocated Total Cents",
+            "type": "integer"
+          },
+          "balanced": {
+            "title": "Balanced",
+            "type": "boolean"
+          },
+          "envelopes": {
+            "items": {
+              "$ref": "#/components/schemas/EnvelopeStatus"
+            },
+            "title": "Envelopes",
+            "type": "array"
+          },
+          "excluded_transfer_rows": {
+            "title": "Excluded Transfer Rows",
+            "type": "integer"
+          },
+          "income": {
+            "$ref": "#/components/schemas/IncomeStatus"
+          },
+          "period": {
+            "title": "Period",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PeriodState"
+          },
+          "uncategorized": {
+            "$ref": "#/components/schemas/UncategorizedStatus"
+          }
+        },
+        "required": [
+          "period",
+          "state",
+          "income",
+          "envelopes",
+          "uncategorized",
+          "excluded_transfer_rows",
+          "allocated_total_cents",
+          "balanced"
+        ],
+        "title": "BudgetStatus",
+        "type": "object"
+      },
+      "BulkCategorize": {
+        "additionalProperties": false,
+        "description": "One category for up to 500 transactions; a null category clears them.\n\nWith a category, `learn` (default true) saves an exact rule per distinct description.\nAny other field is a 422, so a misspelled `learn` is not silently ignored.",
+        "properties": {
+          "category_id": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          },
+          "learn": {
+            "default": true,
+            "title": "Learn",
+            "type": "boolean"
+          },
+          "transaction_ids": {
+            "items": {
+              "maximum": 2147483647.0,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Transaction Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "transaction_ids",
+          "category_id"
+        ],
+        "title": "BulkCategorize",
+        "type": "object"
+      },
+      "BulkCategorized": {
+        "description": "How a bulk categorization went.\n\n`categorized` counts the rows in the request, `rule_ids` the rules it learned, and\n`also_categorized` the rows outside the request that those rules took in that run.",
+        "properties": {
+          "also_categorized": {
+            "title": "Also Categorized",
+            "type": "integer"
+          },
+          "categorized": {
+            "title": "Categorized",
+            "type": "integer"
+          },
+          "rule_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Rule Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "categorized",
+          "rule_ids",
+          "also_categorized"
+        ],
+        "title": "BulkCategorized",
+        "type": "object"
+      },
+      "CardCreate": {
+        "description": "Fields accepted when adding a card to an account.\n\n`identifier` is the digits the bank prints on each row: the pass number\nfor ABN AMRO, the last four digits for ICS.",
+        "properties": {
+          "household_member_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Household Member Id",
+            "type": "integer"
+          },
+          "identifier": {
+            "pattern": "^\\d{3,4}$",
+            "title": "Identifier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "identifier",
+          "household_member_id"
+        ],
+        "title": "CardCreate",
+        "type": "object"
+      },
+      "CardCreated": {
+        "description": "A new card, with how many already-imported rows it was linked to.",
+        "properties": {
+          "account_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Account Id",
+            "type": "integer"
+          },
+          "household_member_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Household Member Id",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "identifier": {
+            "title": "Identifier",
+            "type": "string"
+          },
+          "linked_transactions": {
+            "title": "Linked Transactions",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "account_id",
+          "household_member_id",
+          "identifier",
+          "linked_transactions"
+        ],
+        "title": "CardCreated",
+        "type": "object"
+      },
+      "CardRead": {
+        "description": "A card as returned to the client.",
+        "properties": {
+          "account_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Account Id",
+            "type": "integer"
+          },
+          "household_member_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Household Member Id",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "identifier": {
+            "title": "Identifier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "account_id",
+          "household_member_id",
+          "identifier"
+        ],
+        "title": "CardRead",
+        "type": "object"
+      },
+      "CategorizedBy": {
+        "description": "Enum for the way that a transaction was categorized.",
+        "enum": [
+          "manual",
+          "rule"
+        ],
+        "title": "CategorizedBy",
+        "type": "string"
+      },
+      "CategoryCreate": {
+        "description": "Fields accepted when creating a category.",
+        "properties": {
+          "is_recurring": {
+            "default": false,
+            "title": "Is Recurring",
+            "type": "boolean"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CategoryKind",
+            "default": "expense"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[^\\x00]*$",
+            "title": "Name",
+            "type": "string"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CategoryCreate",
+        "type": "object"
+      },
+      "CategoryKind": {
+        "description": "What a category's transactions mean for the budget.",
+        "enum": [
+          "income",
+          "expense",
+          "transfer"
+        ],
+        "title": "CategoryKind",
+        "type": "string"
+      },
+      "CategoryRead": {
+        "description": "A category as returned to the client.",
+        "properties": {
+          "archived_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "is_recurring": {
+            "title": "Is Recurring",
+            "type": "boolean"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CategoryKind"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "parent_id",
+          "is_recurring",
+          "kind",
+          "archived_at"
+        ],
+        "title": "CategoryRead",
+        "type": "object"
+      },
+      "CategoryRuleCreate": {
+        "description": "Fields accepted when creating a rule. `match_token` is normalized before it is stored.",
+        "properties": {
+          "category_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Category Id",
+            "type": "integer"
+          },
+          "match_token": {
+            "title": "Match Token",
+            "type": "string"
+          },
+          "match_type": {
+            "$ref": "#/components/schemas/MatchType",
+            "default": "contains"
+          }
+        },
+        "required": [
+          "category_id",
+          "match_token"
+        ],
+        "title": "CategoryRuleCreate",
+        "type": "object"
+      },
+      "CategoryRuleRead": {
+        "description": "A rule as returned to the client.\n\n`active` is false while the rule's category is deactivated, when it categorizes nothing.",
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "category_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Category Id",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "match_token": {
+            "title": "Match Token",
+            "type": "string"
+          },
+          "match_type": {
+            "$ref": "#/components/schemas/MatchType"
+          },
+          "source_transaction_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Transaction Id"
+          },
+          "times_applied": {
+            "title": "Times Applied",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "category_id",
+          "match_token",
+          "match_type",
+          "times_applied",
+          "source_transaction_id",
+          "active"
+        ],
+        "title": "CategoryRuleRead",
+        "type": "object"
+      },
+      "CategoryUpdate": {
+        "additionalProperties": false,
+        "description": "Fields a category edit accepts, at least one of them; anything else is a 422.\n\n`archived` true deactivates the category and false reactivates it.",
+        "properties": {
+          "archived": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived"
+          },
+          "is_recurring": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Recurring"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "pattern": "^[^\\x00]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "title": "CategoryUpdate",
+        "type": "object"
+      },
+      "ChainBreak": {
+        "description": "A row whose opening balance is not the previous row's closing balance.",
+        "properties": {
+          "actual_before_cents": {
+            "title": "Actual Before Cents",
+            "type": "integer"
+          },
+          "booked_on": {
+            "format": "date",
+            "title": "Booked On",
+            "type": "string"
+          },
+          "expected_before_cents": {
+            "title": "Expected Before Cents",
+            "type": "integer"
+          },
+          "import_batch_id": {
+            "title": "Import Batch Id",
+            "type": "integer"
+          },
+          "transaction_id": {
+            "title": "Transaction Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "transaction_id",
+          "booked_on",
+          "import_batch_id",
+          "expected_before_cents",
+          "actual_before_cents"
+        ],
+        "title": "ChainBreak",
+        "type": "object"
+      },
+      "Disagreement": {
+        "description": "A matched row whose incoming description really differs from the stored one.",
+        "properties": {
+          "amount_cents": {
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "booked_on": {
+            "format": "date",
+            "title": "Booked On",
+            "type": "string"
+          },
+          "incoming_description": {
+            "title": "Incoming Description",
+            "type": "string"
+          },
+          "line_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line No"
+          },
+          "stored_description": {
+            "title": "Stored Description",
+            "type": "string"
+          }
+        },
+        "required": [
+          "booked_on",
+          "amount_cents",
+          "line_no",
+          "stored_description",
+          "incoming_description"
+        ],
+        "title": "Disagreement",
+        "type": "object"
+      },
+      "EnvelopeStatus": {
+        "description": "One expense category in a month. `spent_cents` is the negated sum of its rows, so a\nrefund lowers it; variance is allocated minus spent.",
+        "properties": {
+          "allocated_cents": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
+            "title": "Allocated Cents",
+            "type": "integer"
+          },
+          "category_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Category Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "spent_cents": {
+            "title": "Spent Cents",
+            "type": "integer"
+          },
+          "variance_cents": {
+            "title": "Variance Cents",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "category_id",
+          "name",
+          "allocated_cents",
+          "spent_cents",
+          "variance_cents"
+        ],
+        "title": "EnvelopeStatus",
+        "type": "object"
+      },
+      "ErrorBody": {
+        "description": "The error: a code to branch on, a message for a person, and typed details.\n\n`details` is always present. By `code`: `invalid_request`, `invalid_cursor` and\n`unknown_reference` carry a list of `ValidationIssue`; `balance_conflict` carries\n`BalanceConflictDetails`; `allocation_imbalance` carries `AllocationImbalanceDetails`;\n`already_exists` carries a `ValidationIssue` list when one field is to blame, otherwise null;\nevery other code carries null.\n\nThe codes: `bad_request`, `unauthorized`, `not_found`, `route_not_found`,\n`method_not_allowed`, `conflict`, `payload_too_large`, `invalid_request`, `internal`,\n`invalid_cursor`, `locked`, `already_exists`, `unknown_reference`, `balance_conflict`,\n`file_voided`, `import_busy`, `import_changed`, `category_in_use`, `period_closed`,\n`period_not_planned`, `period_out_of_order`, `split_remainder_protected`, `csv_format`,\n`csv_encoding`, `csv_empty`, `csv_unsupported_account`, `idempotency_key_reused`,\n`allocation_imbalance`, `category_inactive`, `transaction_split` and `transfer_matched`.",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "details": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ValidationIssue"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/components/schemas/BalanceConflictDetails"
+              },
+              {
+                "$ref": "#/components/schemas/AllocationImbalanceDetails"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Details"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "details"
+        ],
+        "title": "ErrorBody",
+        "type": "object"
+      },
+      "ErrorCode": {
+        "description": "What went wrong, in a form a client can branch on.\n\nAppend-only within `/v1`: new codes and new fields do not break clients. A client treats\nan unknown code as the generic code for its status, and never parses `message`.\nRemovals and renames need `/v2`.",
+        "enum": [
+          "bad_request",
+          "unauthorized",
+          "not_found",
+          "route_not_found",
+          "method_not_allowed",
+          "conflict",
+          "payload_too_large",
+          "invalid_request",
+          "internal",
+          "invalid_cursor",
+          "locked",
+          "already_exists",
+          "unknown_reference",
+          "balance_conflict",
+          "file_voided",
+          "import_busy",
+          "import_changed",
+          "category_in_use",
+          "period_closed",
+          "period_not_planned",
+          "period_out_of_order",
+          "split_remainder_protected",
+          "csv_format",
+          "csv_encoding",
+          "csv_empty",
+          "csv_unsupported_account",
+          "idempotency_key_reused",
+          "allocation_imbalance",
+          "category_inactive",
+          "transaction_split",
+          "transfer_matched"
+        ],
+        "title": "ErrorCode",
+        "type": "string"
+      },
+      "ErrorResponse": {
+        "description": "The body of every non-2xx response.",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorBody"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "title": "ErrorResponse",
+        "type": "object"
+      },
+      "HouseholdMemberCreate": {
+        "description": "Fields accepted when creating a household member.",
+        "properties": {
+          "name": {
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "HouseholdMemberCreate",
+        "type": "object"
+      },
+      "HouseholdMemberRead": {
+        "description": "A household member as returned to the client.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "HouseholdMemberRead",
+        "type": "object"
+      },
+      "ImportJobError": {
+        "description": "Why an import job failed: the error body the import would have answered, and its status.",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "details": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ValidationIssue"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/components/schemas/BalanceConflictDetails"
+              },
+              {
+                "$ref": "#/components/schemas/AllocationImbalanceDetails"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Details"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "code",
+          "message",
+          "details"
+        ],
+        "title": "ImportJobError",
+        "type": "object"
+      },
+      "ImportJobPage": {
+        "description": "One page of import jobs, newest first, and the cursor of the next page.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ImportJobRead"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "ImportJobPage",
+        "type": "object"
+      },
+      "ImportJobRead": {
+        "description": "An import job as returned to the client, never with the file's bytes.\n\n`result` holds exactly what the import answered, `error` why it failed. Both are read\nwith today's schemas, so a field added to `ImportResult` later must be optional.",
+        "properties": {
+          "account_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Account Id",
+            "type": "integer"
+          },
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "batch_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch Id"
+          },
+          "claimed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claimed At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportJobError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failures": {
+            "title": "Failures",
+            "type": "integer"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Id",
+            "type": "integer"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ImportJobStatus"
+          }
+        },
+        "required": [
+          "id",
+          "account_id",
+          "filename",
+          "size",
+          "status",
+          "attempts",
+          "failures",
+          "created_at",
+          "claimed_at",
+          "finished_at",
+          "batch_id",
+          "result",
+          "error"
+        ],
+        "title": "ImportJobRead",
+        "type": "object"
+      },
+      "ImportJobStatus": {
+        "description": "Where an import job is: waiting, being run by a worker, or finished either way.",
+        "enum": [
+          "queued",
+          "running",
+          "succeeded",
+          "failed"
+        ],
+        "title": "ImportJobStatus",
+        "type": "string"
+      },
+      "ImportResult": {
+        "description": "The outcome of a CSV import.",
+        "properties": {
+          "account_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Account Id",
+            "type": "integer"
+          },
+          "already_imported": {
+            "title": "Already Imported",
+            "type": "boolean"
+          },
+          "batch_id": {
+            "title": "Batch Id",
+            "type": "integer"
+          },
+          "categorized": {
+            "title": "Categorized",
+            "type": "integer"
+          },
+          "cosmetic_matches": {
+            "title": "Cosmetic Matches",
+            "type": "integer"
+          },
+          "disagreements": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Disagreement"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disagreements"
+          },
+          "gaps_closed": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ChainBreak"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gaps Closed"
+          },
+          "gaps_opened": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ChainBreak"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gaps Opened"
+          },
+          "inserted": {
+            "title": "Inserted",
+            "type": "integer"
+          },
+          "real_disagreements": {
+            "title": "Real Disagreements",
+            "type": "integer"
+          },
+          "rows_read": {
+            "title": "Rows Read",
+            "type": "integer"
+          },
+          "skipped": {
+            "title": "Skipped",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "account_id",
+          "rows_read",
+          "inserted",
+          "skipped",
+          "batch_id",
+          "already_imported",
+          "gaps_opened",
+          "gaps_closed",
+          "cosmetic_matches",
+          "real_disagreements",
+          "disagreements",
+          "categorized"
+        ],
+        "title": "ImportResult",
+        "type": "object"
+      },
+      "IncomeStatus": {
+        "description": "Income in a month against what was expected; variance is actual minus expected.",
+        "properties": {
+          "actual_cents": {
+            "title": "Actual Cents",
+            "type": "integer"
+          },
+          "expected_cents": {
+            "title": "Expected Cents",
+            "type": "integer"
+          },
+          "variance_cents": {
+            "title": "Variance Cents",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_cents",
+          "actual_cents",
+          "variance_cents"
+        ],
+        "title": "IncomeStatus",
+        "type": "object"
+      },
+      "MatchType": {
+        "description": "How a rule's token is compared with a normalized description.",
+        "enum": [
+          "exact",
+          "contains"
+        ],
+        "title": "MatchType",
+        "type": "string"
+      },
+      "PeriodState": {
+        "description": "Enum for the acceptable state attributes for a budget period.",
+        "enum": [
+          "planned",
+          "active",
+          "closed"
+        ],
+        "title": "PeriodState",
+        "type": "string"
+      },
+      "ReconciliationRead": {
+        "description": "An account's balance chain: whether it is continuous, and where it is not.",
+        "properties": {
+          "account_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Account Id",
+            "type": "integer"
+          },
+          "continuous": {
+            "title": "Continuous",
+            "type": "boolean"
+          },
+          "gaps": {
+            "items": {
+              "$ref": "#/components/schemas/ChainBreak"
+            },
+            "title": "Gaps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "account_id",
+          "continuous",
+          "gaps"
+        ],
+        "title": "ReconciliationRead",
+        "type": "object"
+      },
+      "RulesApplied": {
+        "description": "How many uncategorized transactions a rule run categorized.",
+        "properties": {
+          "categorized": {
+            "title": "Categorized",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "categorized"
+        ],
+        "title": "RulesApplied",
+        "type": "object"
+      },
+      "SplitCreate": {
+        "additionalProperties": false,
+        "description": "A categorized split carved out of a transaction's remainder.",
+        "properties": {
+          "amount_cents": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "category_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Category Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "category_id",
+          "amount_cents"
+        ],
+        "title": "SplitCreate",
+        "type": "object"
+      },
+      "SplitRead": {
+        "description": "One portion of a transaction. The remainder is the one split with no category.",
+        "properties": {
+          "amount_cents": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "category_id": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "is_remainder": {
+            "title": "Is Remainder",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "category_id",
+          "amount_cents",
+          "is_remainder"
+        ],
+        "title": "SplitRead",
+        "type": "object"
+      },
+      "SplitUpdate": {
+        "additionalProperties": false,
+        "description": "Fields a split edit accepts, at least one of them; neither may be null.\n\nThe amount is signed like the transaction. A remainder's amount cannot be edited, but\ngiving the remainder a category makes it an ordinary split.",
+        "properties": {
+          "amount_cents": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": -9.223372036854776e+18,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount Cents"
+          },
+          "category_id": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          }
+        },
+        "title": "SplitUpdate",
+        "type": "object"
+      },
+      "TransactionCategorize": {
+        "description": "The category to give a transaction; null clears it.\n\nWith a category, `learn` (default true) also saves an exact rule on the\nrow's normalized description and applies the rules to the other rows.",
+        "properties": {
+          "category_id": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          },
+          "learn": {
+            "default": true,
+            "title": "Learn",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "category_id"
+        ],
+        "title": "TransactionCategorize",
+        "type": "object"
+      },
+      "TransactionCategorized": {
+        "description": "A categorized transaction, with the rule it taught and how many other rows that rule took.\n\n`rule_id` is null when nothing was learned; `also_categorized` counts only the\nrows the learned rule categorized in that run.",
+        "properties": {
+          "account_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Account Id",
+            "type": "integer"
+          },
+          "also_categorized": {
+            "title": "Also Categorized",
+            "type": "integer"
+          },
+          "amount_cents": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "booked_on": {
+            "format": "date",
+            "title": "Booked On",
+            "type": "string"
+          },
+          "card_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Card Id"
+          },
+          "card_identifier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Card Identifier"
+          },
+          "categorized_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CategorizedBy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "category_id": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "raw_description": {
+            "title": "Raw Description",
+            "type": "string"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Id"
+          },
+          "transacted_on": {
+            "format": "date",
+            "title": "Transacted On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "account_id",
+          "category_id",
+          "categorized_by",
+          "booked_on",
+          "transacted_on",
+          "amount_cents",
+          "description",
+          "raw_description",
+          "card_identifier",
+          "card_id",
+          "rule_id",
+          "also_categorized"
+        ],
+        "title": "TransactionCategorized",
+        "type": "object"
+      },
+      "TransactionCreate": {
+        "description": "Fields accepted when creating a transaction.",
+        "properties": {
+          "account_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Account Id",
+            "type": "integer"
+          },
+          "amount_cents": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "booked_on": {
+            "format": "date",
+            "title": "Booked On",
+            "type": "string"
+          },
+          "category_id": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "booked_on",
+          "amount_cents",
+          "description"
+        ],
+        "title": "TransactionCreate",
+        "type": "object"
+      },
+      "TransactionPage": {
+        "description": "One page of transactions, newest first, and the cursor of the next page.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TransactionRead"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "TransactionPage",
+        "type": "object"
+      },
+      "TransactionRead": {
+        "description": "A transaction as returned to the client.",
+        "properties": {
+          "account_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Account Id",
+            "type": "integer"
+          },
+          "amount_cents": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "booked_on": {
+            "format": "date",
+            "title": "Booked On",
+            "type": "string"
+          },
+          "card_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Card Id"
+          },
+          "card_identifier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Card Identifier"
+          },
+          "categorized_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CategorizedBy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "category_id": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "raw_description": {
+            "title": "Raw Description",
+            "type": "string"
+          },
+          "transacted_on": {
+            "format": "date",
+            "title": "Transacted On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "account_id",
+          "category_id",
+          "categorized_by",
+          "booked_on",
+          "transacted_on",
+          "amount_cents",
+          "description",
+          "raw_description",
+          "card_identifier",
+          "card_id"
+        ],
+        "title": "TransactionRead",
+        "type": "object"
+      },
+      "TransactionSplitsRead": {
+        "description": "A transaction with all its splits, as every split endpoint answers.\n\n`transfer_match_id` is the match the transaction is on, if any; its splits are then\nowned by the match and cannot be written.",
+        "properties": {
+          "splits": {
+            "items": {
+              "$ref": "#/components/schemas/SplitRead"
+            },
+            "title": "Splits",
+            "type": "array"
+          },
+          "transaction": {
+            "$ref": "#/components/schemas/TransactionRead"
+          },
+          "transfer_match_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transfer Match Id"
+          }
+        },
+        "required": [
+          "transaction",
+          "splits",
+          "transfer_match_id"
+        ],
+        "title": "TransactionSplitsRead",
+        "type": "object"
+      },
+      "TransferMatchCreate": {
+        "additionalProperties": false,
+        "description": "Two transactions to match as one transfer: `source_id` the outflow, `destination_id` the\ninflow, in different accounts.\n\nWhen the amounts differ in size, `gap_category_id` names the category the gap is counted\nin, and it is a 422 to leave it out; on equal amounts it is a 422 to send it.",
+        "properties": {
+          "destination_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Destination Id",
+            "type": "integer"
+          },
+          "gap_category_id": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Category Id"
+          },
+          "source_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Source Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_id",
+          "destination_id"
+        ],
+        "title": "TransferMatchCreate",
+        "type": "object"
+      },
+      "TransferMatchPage": {
+        "description": "One page of transfer matches, oldest first, and the cursor of the next page.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TransferMatchRead"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "TransferMatchPage",
+        "type": "object"
+      },
+      "TransferMatchRead": {
+        "description": "A transfer match as returned to the client.\n\nThe gap split, when there is one, sits on the larger-magnitude row and counts in\n`gap_category_id`. `gap_cents` is that split's signed amount, 0 without a gap.",
+        "properties": {
+          "destination_amount_cents": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
+            "title": "Destination Amount Cents",
+            "type": "integer"
+          },
+          "destination_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Destination Id",
+            "type": "integer"
+          },
+          "gap_category_id": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Category Id"
+          },
+          "gap_cents": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
+            "title": "Gap Cents",
+            "type": "integer"
+          },
+          "gap_split_id": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Split Id"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "source_amount_cents": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
+            "title": "Source Amount Cents",
+            "type": "integer"
+          },
+          "source_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Source Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "source_id",
+          "destination_id",
+          "source_amount_cents",
+          "destination_amount_cents",
+          "gap_split_id",
+          "gap_cents",
+          "gap_category_id"
+        ],
+        "title": "TransferMatchRead",
+        "type": "object"
+      },
+      "UncategorizedStatus": {
+        "description": "Rows in a month with no category. Both amounts are positive: money in and money out.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "inflow_cents": {
+            "title": "Inflow Cents",
+            "type": "integer"
+          },
+          "outflow_cents": {
+            "title": "Outflow Cents",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count",
+          "inflow_cents",
+          "outflow_cents"
+        ],
+        "title": "UncategorizedStatus",
+        "type": "object"
+      },
+      "ValidationIssue": {
+        "description": "One field at fault: where it is (`body`, `query`, `path` or `header` first), and why.",
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Loc",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Msg",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationIssue",
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "Every non-2xx response is an `ErrorResponse`. `ErrorCode` is append-only within `/v1`: new codes and new fields do not break clients. A client treats an unknown code as the generic code for its status, and never parses `message`. Removals and renames need `/v2`.",
+    "title": "Home Budgeter",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/health": {
+      "get": {
+        "description": "Simple round trip execution to supply database connection health check.",
+        "operationId": "health_check",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Health Check",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Health Check"
+      }
+    },
+    "/v1/accounts": {
+      "get": {
+        "description": "Lists all accounts, oldest first.",
+        "operationId": "list_accounts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AccountRead"
+                  },
+                  "title": "Response List Accounts",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Accounts",
+        "tags": [
+          "accounts"
+        ]
+      },
+      "post": {
+        "description": "Creates an account with unique name and unique IBAN. Duplicates are a 409.",
+        "operationId": "create_account",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request clashes with stored state, or another request holds the data (`locked`). Another request holds the data; retrying soon is right (`locked`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Account",
+        "tags": [
+          "accounts"
+        ]
+      }
+    },
+    "/v1/accounts/{account_id}/cards": {
+      "get": {
+        "description": "Lists an account's cards by identifier. An unknown account is a 404.",
+        "operationId": "list_cards",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Account Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CardRead"
+                  },
+                  "title": "Response List Cards",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Cards",
+        "tags": [
+          "cards"
+        ]
+      },
+      "post": {
+        "description": "Adds a card to an account and links the rows already imported with its identifier.",
+        "operationId": "create_card",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Account Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CardCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CardCreated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request clashes with stored state, or another request holds the data (`locked`). Another request holds the data; retrying soon is right (`locked`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Card",
+        "tags": [
+          "cards"
+        ]
+      }
+    },
+    "/v1/accounts/{account_id}/imports": {
+      "post": {
+        "description": "Accepts a bank CSV for one account and queues its import in the background.\n\nA new file is answered 202 with the import job and a `Location` to poll; the same file\nalready queued or running returns that job. A file already imported is answered 200\nwith its stored batch at once, and a voided file is a 409.",
+        "operationId": "import_transactions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Account Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_import_transactions"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportJobRead"
+                }
+              }
+            },
+            "description": "The file is queued for a background import. Poll the job in `Location`.",
+            "headers": {
+              "Location": {
+                "description": "The import job to poll, as a path relative to the API origin: `/v1/import-jobs/{id}`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request clashes with stored state, or another request holds the data (`locked`). Another request holds the data; retrying soon is right (`locked`)."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The upload is too large."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Import Transactions",
+        "tags": [
+          "imports"
+        ]
+      }
+    },
+    "/v1/accounts/{account_id}/reconciliation": {
+      "get": {
+        "description": "Every gap in an account's balance chain; conflicts are never stored.",
+        "operationId": "reconcile_account",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Account Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconciliationRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reconcile Account",
+        "tags": [
+          "accounts"
+        ]
+      }
+    },
+    "/v1/budget-periods": {
+      "get": {
+        "description": "Lists every budget period, earliest month first.",
+        "operationId": "list_budget_periods",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BudgetPeriodRead"
+                  },
+                  "title": "Response List Budget Periods",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Budget Periods",
+        "tags": [
+          "budget"
+        ]
+      },
+      "post": {
+        "description": "Creates a planned budget period, pre-filled from the last month that had allocations.\n\nA duplicate period is a 409, a negative income a 422.",
+        "operationId": "create_budget_period",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetPeriodCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetPeriodDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request clashes with stored state, or another request holds the data (`locked`). Another request holds the data; retrying soon is right (`locked`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Budget Period",
+        "tags": [
+          "budget"
+        ]
+      }
+    },
+    "/v1/budget-periods/{period}": {
+      "delete": {
+        "description": "Deletes a planned period and its allocations; an active or closed one is a 409.",
+        "operationId": "delete_budget_period",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "period",
+            "required": true,
+            "schema": {
+              "pattern": "^(19|20|21)[0-9]{2}-(0[1-9]|1[0-2])$",
+              "title": "Period",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request clashes with stored state, or another request holds the data (`locked`). Another request holds the data; retrying soon is right (`locked`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Budget Period",
+        "tags": [
+          "budget"
+        ]
+      },
+      "get": {
+        "description": "Reads a period with its allocations, their total and whether it balances.",
+        "operationId": "read_budget_period",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "period",
+            "required": true,
+            "schema": {
+              "pattern": "^(19|20|21)[0-9]{2}-(0[1-9]|1[0-2])$",
+              "title": "Period",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetPeriodDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read Budget Period",
+        "tags": [
+          "budget"
+        ]
+      },
+      "patch": {
+        "description": "Changes a period's expected income while it is planned or active.",
+        "operationId": "update_budget_period",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "period",
+            "required": true,
+            "schema": {
+              "pattern": "^(19|20|21)[0-9]{2}-(0[1-9]|1[0-2])$",
+              "title": "Period",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetPeriodUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetPeriodDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request clashes with stored state, or another request holds the data (`locked`). Another request holds the data; retrying soon is right (`locked`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Budget Period",
+        "tags": [
+          "budget"
+        ]
+      }
+    },
+    "/v1/budget-periods/{period}/activate": {
+      "post": {
+        "description": "Activates a balanced planned period and closes every earlier unclosed one.",
+        "operationId": "activate_budget_period",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "period",
+            "required": true,
+            "schema": {
+              "pattern": "^(19|20|21)[0-9]{2}-(0[1-9]|1[0-2])$",
+              "title": "Period",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetPeriodActivated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request clashes with stored state, or another request holds the data (`locked`). Another request holds the data; retrying soon is right (`locked`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Activate Budget Period",
+        "tags": [
+          "budget"
+        ]
+      }
+    },
+    "/v1/budget-periods/{period}/allocations/{category_id}": {
+      "delete": {
+        "description": "Removes a category's allocation while the period is planned or active.",
+        "operationId": "delete_allocation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "period",
+            "required": true,
+            "schema": {
+              "pattern": "^(19|20|21)[0-9]{2}-(0[1-9]|1[0-2])$",
+              "title": "Period",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "category_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Category Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request clashes with stored state, or another request holds the data (`locked`). Another request holds the data; retrying soon is right (`locked`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Allocation",
+        "tags": [
+          "budget"
+        ]
+      },
+      "put": {
+        "description": "Sets or changes an expense category's allocation while the period is planned or active.",
+        "operationId": "put_allocation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "period",
+            "required": true,
+            "schema": {
+              "pattern": "^(19|20|21)[0-9]{2}-(0[1-9]|1[0-2])$",
+              "title": "Period",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "category_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Category Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AllocationSet"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AllocationRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request clashes with stored state, or another request holds the data (`locked`). Another request holds the data; retrying soon is right (`locked`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Put Allocation",
+        "tags": [
+          "budget"
+        ]
+      }
+    },
+    "/v1/budget-periods/{period}/status": {
+      "get": {
+        "description": "Reports a month's envelopes, income, uncategorized rows and whether it balances.",
+        "operationId": "read_budget_status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "period",
+            "required": true,
+            "schema": {
+              "pattern": "^(19|20|21)[0-9]{2}-(0[1-9]|1[0-2])$",
+              "title": "Period",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read Budget Status",
+        "tags": [
+          "budget"
+        ]
+      }
+    },
+    "/v1/categories": {
+      "get": {
+        "description": "Lists active categories alphabetically; `include_archived` adds the deactivated ones.",
+        "operationId": "list_categories",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_archived",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Archived",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CategoryRead"
+                  },
+                  "title": "Response List Categories",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Categories",
+        "tags": [
+          "categories"
+        ]
+      },
+      "post": {
+        "description": "Creates a category. The name is unique; a duplicate is a 409.",
+        "operationId": "create_category",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategoryCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request clashes with stored state, or another request holds the data (`locked`). Another request holds the data; retrying soon is right (`locked`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Category",
+        "tags": [
+          "categories"
+        ]
+      }
+    },
+    "/v1/categories/{category_id}": {
+      "delete": {
+        "description": "Deletes a category nothing points at; one in use is deactivated and returned instead.\n\nThe row is locked first, so no new reference can appear between the check and the write.",
+        "operationId": "delete_category",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "category_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Category Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryRead"
+                }
+              }
+            },
+            "description": "In use; deactivated"
+          },
+          "204": {
+            "description": "Nothing pointed at it; deleted"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request clashes with stored state, or another request holds the data (`locked`). Another request holds the data; retrying soon is right (`locked`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Category",
+        "tags": [
+          "categories"
+        ]
+      },
+      "patch": {
+        "description": "Renames a category, changes `is_recurring` and deactivates or reactivates it.\n\nThe category row is locked, then every field applies in one commit or none. Deactivating\nagain keeps the first timestamp; a name another category holds, deactivated or not, is a 409.",
+        "operationId": "update_category",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "category_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Category Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategoryUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request clashes with stored state, or another request holds the data (`locked`). Another request holds the data; retrying soon is right (`locked`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Category",
+        "tags": [
+          "categories"
+        ]
+      }
+    },
+    "/v1/category-rules": {
+      "get": {
+        "description": "Lists all rules in the order they are tried, strongest first.\n\n`active` is false for a rule whose category is deactivated; it is read from a join, so\nit is never stale.",
+        "operationId": "list_category_rules",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CategoryRuleRead"
+                  },
+                  "title": "Response List Category Rules",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Category Rules",
+        "tags": [
+          "rules"
+        ]
+      },
+      "post": {
+        "description": "Creates a rule on the normalized form of `match_token`; a duplicate is a 409.",
+        "operationId": "create_category_rule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategoryRuleCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryRuleRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request clashes with stored state, or another request holds the data (`locked`). Another request holds the data; retrying soon is right (`locked`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Category Rule",
+        "tags": [
+          "rules"
+        ]
+      }
+    },
+    "/v1/category-rules/apply": {
+      "post": {
+        "description": "Runs every rule over the uncategorized transactions.",
+        "operationId": "apply_category_rules",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RulesApplied"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request clashes with stored state, or another request holds the data (`locked`). Another request holds the data; retrying soon is right (`locked`)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Apply Category Rules",
+        "tags": [
+          "rules"
+        ]
+      }
+    },
+    "/v1/category-rules/{rule_id}": {
+      "delete": {
+        "description": "Deletes a rule. Transactions it already categorized keep their category.",
+        "operationId": "delete_category_rule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Rule Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request clashes with stored state, or another request holds the data (`locked`). Another request holds the data; retrying soon is right (`locked`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Category Rule",
+        "tags": [
+          "rules"
+        ]
+      }
+    },
+    "/v1/household-members": {
+      "get": {
+        "description": "Lists all household members, alphabetically.",
+        "operationId": "list_household_members",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/HouseholdMemberRead"
+                  },
+                  "title": "Response List Household Members",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Household Members",
+        "tags": [
+          "household"
+        ]
+      },
+      "post": {
+        "description": "Creates a household member. The name is unique; a duplicate is a 409.",
+        "operationId": "create_household_member",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HouseholdMemberCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HouseholdMemberRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request clashes with stored state, or another request holds the data (`locked`). Another request holds the data; retrying soon is right (`locked`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Household Member",
+        "tags": [
+          "household"
+        ]
+      }
+    },
+    "/v1/import-jobs": {
+      "get": {
+        "description": "Lists import jobs newest-first in pages of `limit`, never loading file bytes.",
+        "operationId": "list_import_jobs",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ImportJobStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "account_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Account Id"
+            }
+          },
+          {
+            "description": "An opaque cursor: pass the `next_cursor` of the previous page, with the same filters. `limit` may change between pages. A walk reaches every matching row exactly once only while the data does not change: a row inserted during the walk, or edited across the sort key or a filter, can be missed or repeated.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An opaque cursor: pass the `next_cursor` of the previous page, with the same filters. `limit` may change between pages. A walk reaches every matching row exactly once only while the data does not change: a row inserted during the walk, or edited across the sort key or a filter, can be missed or repeated.",
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportJobPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Import Jobs",
+        "tags": [
+          "imports"
+        ]
+      }
+    },
+    "/v1/import-jobs/{job_id}": {
+      "get": {
+        "description": "Reads one import job: its status, and its result or error once it has finished.",
+        "operationId": "read_import_job",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Job Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportJobRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read Import Job",
+        "tags": [
+          "imports"
+        ]
+      }
+    },
+    "/v1/transactions": {
+      "get": {
+        "description": "Lists transactions newest-first, by `(booked_on, id)`, in pages of `limit`.\n\n`period` keeps rows transacted in that month and `uncategorized` the rows the month's\nstatus counts as uncategorized; `category_id` cannot be combined with `uncategorized`,\nand `date_from` cannot be after `date_to`.",
+        "operationId": "list_transactions",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "account_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Account Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "date_from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Date From"
+            }
+          },
+          {
+            "in": "query",
+            "name": "date_to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Date To"
+            }
+          },
+          {
+            "in": "query",
+            "name": "category_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "uncategorized",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Uncategorized",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "period",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^(19|20|21)[0-9]{2}-(0[1-9]|1[0-2])$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Period"
+            }
+          },
+          {
+            "description": "An opaque cursor: pass the `next_cursor` of the previous page, with the same filters. `limit` may change between pages. A walk reaches every matching row exactly once only while the data does not change: a row inserted during the walk, or edited across the sort key or a filter, can be missed or repeated.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An opaque cursor: pass the `next_cursor` of the previous page, with the same filters. `limit` may change between pages. A walk reaches every matching row exactly once only while the data does not change: a row inserted during the walk, or edited across the sort key or a filter, can be missed or repeated.",
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Transactions",
+        "tags": [
+          "transactions"
+        ]
+      },
+      "post": {
+        "description": "Creates a transaction and its full-amount split; a repeated Idempotency-Key replays.",
+        "operationId": "create_transaction",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "idempotency-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransactionCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The transaction already exists, the category is deactivated, or another request holds the row (`locked`)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid body, an unknown account or category, or an Idempotency-Key already used with another request"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Transaction",
+        "tags": [
+          "transactions"
+        ]
+      }
+    },
+    "/v1/transactions/categorize": {
+      "post": {
+        "description": "Sets or clears one category on many transactions, all or nothing.\n\nChecks run in this order: unknown category 404, unknown transactions 404, deactivated\ncategory 409, split transactions 409, matched transactions 409; the detail lists the ids\nat fault. The rows are\nlocked in id order, changed together, then an exact rule is learned per distinct\ndescription in sorted order and the rules run once, all in one commit.",
+        "operationId": "categorize_transactions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkCategorize"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkCategorized"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request clashes with stored state, or another request holds the data (`locked`). Another request holds the data; retrying soon is right (`locked`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Categorize Transactions",
+        "tags": [
+          "transactions"
+        ]
+      }
+    },
+    "/v1/transactions/{transaction_id}/category": {
+      "patch": {
+        "description": "Sets or clears a transaction's category by hand, optionally teaching an exact rule.\n\nThe row is categorized first, so no rule can claim it, then the rule is saved\nand applied to the other uncategorized rows, all in one commit. The row is locked, so\nits category and its split cannot be pulled apart by a concurrent request.",
+        "operationId": "categorize_transaction",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "transaction_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Transaction Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransactionCategorize"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionCategorized"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request clashes with stored state, or another request holds the data (`locked`). Another request holds the data; retrying soon is right (`locked`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Categorize Transaction",
+        "tags": [
+          "transactions"
+        ]
+      }
+    },
+    "/v1/transactions/{transaction_id}/splits": {
+      "get": {
+        "description": "Reads a transaction with its splits; the one with no category is the remainder.",
+        "operationId": "get_splits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "transaction_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Transaction Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionSplitsRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unknown transaction"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Splits",
+        "tags": [
+          "splits"
+        ]
+      },
+      "post": {
+        "description": "Carves a categorized split out of the remainder.\n\nA row with no remainder is a 422: an uncategorized import is one remainder and carves at\nonce, while a categorized row is split by lowering its split first. Checks run in this\norder: unknown transaction 404, unknown category 404, deactivated category 409, a row\nowned by a transfer match 409, then the amount 422.",
+        "operationId": "carve_split",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "transaction_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Transaction Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SplitCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionSplitsRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unknown transaction, split or category"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Deactivated category, a transfer match owns the splits, the split cannot be deleted, or another request holds the row (`locked`)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid body, zero or wrongly signed amount, or the remainder cannot cover it"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Carve Split",
+        "tags": [
+          "splits"
+        ]
+      }
+    },
+    "/v1/transactions/{transaction_id}/splits/{split_id}": {
+      "delete": {
+        "description": "Deletes a split, moving its amount to the remainder, creating it if need be.\n\nDeleting the remainder, or a transaction's only split, is a 409. Checks run in this\norder: unknown transaction 404, unknown split 404, a row owned by a transfer match 409.",
+        "operationId": "delete_split",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "transaction_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Transaction Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "split_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Split Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionSplitsRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unknown transaction, split or category"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Deactivated category, a transfer match owns the splits, the split cannot be deleted, or another request holds the row (`locked`)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid body, zero or wrongly signed amount, or the remainder cannot cover it"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Split",
+        "tags": [
+          "splits"
+        ]
+      },
+      "patch": {
+        "description": "Changes a split's amount or category.\n\nLowering a split moves the difference to the remainder, creating it; raising one eats the\nremainder, else a 422 names the shortfall. The remainder's amount cannot be edited, but\ngiving it a category makes it an ordinary split. Checks run in this order: unknown\ntransaction 404, unknown split 404 (a split of another row too), unknown category 404,\ndeactivated category 409, a row owned by a transfer match 409, then the amounts 422.",
+        "operationId": "edit_split",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "transaction_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Transaction Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "split_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Split Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SplitUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionSplitsRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unknown transaction, split or category"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Deactivated category, a transfer match owns the splits, the split cannot be deleted, or another request holds the row (`locked`)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid body, zero or wrongly signed amount, or the remainder cannot cover it"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Edit Split",
+        "tags": [
+          "splits"
+        ]
+      }
+    },
+    "/v1/transfer-matches": {
+      "get": {
+        "description": "Lists matches, oldest first, in pages of `limit`.\n\n`transaction_id` keeps the match a row is on; `account_id` the matches with a row in it.",
+        "operationId": "list_transfer_matches",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "transaction_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Transaction Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "account_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Account Id"
+            }
+          },
+          {
+            "description": "An opaque cursor: pass the `next_cursor` of the previous page, with the same filters. `limit` may change between pages. A walk reaches every matching row exactly once only while the data does not change: a row inserted during the walk, or edited across the sort key or a filter, can be missed or repeated.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An opaque cursor: pass the `next_cursor` of the previous page, with the same filters. `limit` may change between pages. A walk reaches every matching row exactly once only while the data does not change: a row inserted during the walk, or edited across the sort key or a filter, can be missed or repeated.",
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferMatchPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Transfer Matches",
+        "tags": [
+          "transfers"
+        ]
+      },
+      "post": {
+        "description": "Matches an outflow and an inflow in different accounts as one transfer.\n\nEqual amounts leave both rows out of the budget. When they differ, the gap becomes a split\nin `gap_category_id` on the larger-magnitude row and counts in the budget. A row can be in\none match only, and a split row cannot be matched. While matched, a row's splits cannot be\nwritten.",
+        "operationId": "match_transfer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferMatchCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferMatchRead"
+                }
+              }
+            },
+            "description": "Matched; `Location` is the match, as `/v1/transfer-matches/{id}`",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unknown transaction, match or gap category"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A row is already matched or split, the gap category is deactivated, or another request holds the row (`locked`)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid body, same account, wrong signs, or a gap category missing, needless or of the transfer kind"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Match Transfer",
+        "tags": [
+          "transfers"
+        ]
+      }
+    },
+    "/v1/transfer-matches/{match_id}": {
+      "delete": {
+        "description": "Unmatches a transfer, removing its gap split and restoring both rows' single split.",
+        "operationId": "unmatch_transfer",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "match_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Match Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request clashes with stored state, or another request holds the data (`locked`). Another request holds the data; retrying soon is right (`locked`)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Unmatch Transfer",
+        "tags": [
+          "transfers"
+        ]
+      },
+      "get": {
+        "description": "Reads one transfer match with its two amounts and its gap.",
+        "operationId": "read_transfer_match",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "match_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Match Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferMatchRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The bearer token is missing or wrong (`unauthorized`)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The entity does not exist."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request is invalid or cannot be carried out as asked."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read Transfer Match",
+        "tags": [
+          "transfers"
+        ]
+      }
+    }
+  }
+}

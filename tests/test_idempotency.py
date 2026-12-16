@@ -15,6 +15,7 @@ from app.db import SessionLocal, engine
 from app.idempotency import SavedResponse, claim, record
 from app.main import app
 from app.models import Base, Transaction
+from tests.error_helpers import error_of
 from tests.factories import make_account
 
 AUTH = {"Authorization": f"Bearer {settings.api_token}"}
@@ -62,7 +63,7 @@ async def test_the_same_key_with_a_different_body_is_422(
     )
 
     assert reused.status_code == 422
-    assert reused.json()["detail"] == "Idempotency-Key was already used with a different request"
+    assert error_of(reused).message == "Idempotency-Key was already used with a different request"
     assert await _count(session) == 1
 
 
@@ -116,7 +117,7 @@ async def test_a_failed_request_does_not_save_its_key(
     await session.commit()
 
     failed = await client.post("/transactions", json=_body(999_999), headers=_keyed("k-1"))
-    assert failed.status_code == 400
+    assert (failed.status_code, error_of(failed).code) == (422, "unknown_reference")
 
     fixed = await client.post("/transactions", json=_body(account_id), headers=_keyed("k-1"))
     assert fixed.status_code == 201
@@ -179,7 +180,7 @@ async def test_concurrent_posts_with_one_key_create_one_transaction(committed: N
         account = await make_account(setup)
         await setup.commit()
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test/v1") as ac:
         responses = await asyncio.gather(
             *(
                 ac.post("/transactions", json=_body(account.id), headers=_keyed("k-1"))

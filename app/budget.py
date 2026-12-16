@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from fastapi import HTTPException, status
+from fastapi import status
 from sqlalchemy import (
     BigInteger,
     ColumnElement,
@@ -23,6 +23,14 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.categories import read_for_use, require_active
+from app.errors import (
+    AllocationImbalanceDetails,
+    ApiError,
+    ErrorCode,
+    conflict,
+    invalid,
+    not_found,
+)
 from app.models import (
     BudgetAllocation,
     BudgetPeriod,
@@ -58,26 +66,20 @@ async def get_period(session: AsyncSession, key: str, *, lock: bool = False) -> 
         query = query.with_for_update()
     period = await session.scalar(query)
     if period is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No budget period {key}")
+        raise not_found(f"No budget period {key}")
     return period
 
 
 def require_open(period: BudgetPeriod) -> None:
     """Refuse a change to a closed period with a 409; planned and active periods may change."""
     if period.state is PeriodState.CLOSED:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Budget period {period.period} is closed",
-        )
+        raise conflict(f"Budget period {period.period} is closed", ErrorCode.PERIOD_CLOSED)
 
 
-def require_non_negative(amount_cents: int) -> None:
-    """Refuse a negative amount with a 422."""
+def require_non_negative(amount_cents: int, field: str) -> None:
+    """Refuse a negative amount with a 422 naming the body field."""
     if amount_cents < 0:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Amounts cannot be negative",
-        )
+        raise invalid("Amounts cannot be negative", "body", field)
 
 
 async def prefill_allocations(session: AsyncSession, period: BudgetPeriod) -> int:
@@ -162,20 +164,16 @@ async def set_allocation(
     period = await get_period(session, key, lock=True)
     category = await read_for_use(session, category_id)
     if category is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=f"No category with id {category_id}"
-        )
+        raise not_found(f"No category with id {category_id}")
     require_open(period)
     require_active(category)
     if category.kind is not CategoryKind.EXPENSE:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(
-                "Only expense categories can be allocated; "
-                f"{category.name} is {category.kind.value}"
-            ),
+        raise invalid(
+            f"Only expense categories can be allocated; {category.name} is {category.kind.value}",
+            "path",
+            "category_id",
         )
-    require_non_negative(allocated_cents)
+    require_non_negative(allocated_cents, "allocated_cents")
     insertion = pg_insert(BudgetAllocation).values(
         budget_period_id=period.id, category_id=category.id, allocated_cents=allocated_cents
     )
@@ -203,10 +201,7 @@ async def remove_allocation(session: AsyncSession, key: str, category_id: int) -
         )
     )
     if existing is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Budget period {key} has no allocation for category {category_id}",
-        )
+        raise not_found(f"Budget period {key} has no allocation for category {category_id}")
     require_open(period)
     await session.execute(delete(BudgetAllocation).where(BudgetAllocation.id == existing))
 
@@ -225,7 +220,7 @@ async def activate_period(session: AsyncSession, key: str) -> BudgetPeriodActiva
         .execution_options(populate_existing=True)
     )
     if target is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No budget period {key}")
+        raise not_found(f"No budget period {key}")
     locked = (
         await session.scalars(
             select(BudgetPeriod)
@@ -241,11 +236,9 @@ async def activate_period(session: AsyncSession, key: str) -> BudgetPeriodActiva
         )
     ).all()
     if target.state is not PeriodState.PLANNED:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                f"Budget period {key} is {target.state.value}; only a planned one can be activated"
-            ),
+        raise conflict(
+            f"Budget period {key} is {target.state.value}; only a planned one can be activated",
+            ErrorCode.PERIOD_NOT_PLANNED,
         )
     later = await session.scalar(
         select(BudgetPeriod.period)
@@ -256,20 +249,21 @@ async def activate_period(session: AsyncSession, key: str) -> BudgetPeriodActiva
         .limit(1)
     )
     if later is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Budget period {later} is already active or closed, and is later than {key}",
+        raise conflict(
+            f"Budget period {later} is already active or closed, and is later than {key}",
+            ErrorCode.PERIOD_OUT_OF_ORDER,
         )
     allocated = await allocated_total(session, target)
     if allocated != target.expected_income_cents:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={
-                "message": "Allocations must sum exactly to the expected income",
-                "expected_income_cents": target.expected_income_cents,
-                "allocated_cents": allocated,
-                "difference_cents": target.expected_income_cents - allocated,
-            },
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            ErrorCode.ALLOCATION_IMBALANCE,
+            "Allocations must sum exactly to the expected income",
+            AllocationImbalanceDetails(
+                expected_income_cents=target.expected_income_cents,
+                allocated_cents=allocated,
+                difference_cents=target.expected_income_cents - allocated,
+            ),
         )
 
     earlier = [period for period in locked if period.id != target.id]

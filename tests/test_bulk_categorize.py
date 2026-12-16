@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models import CategorizedBy, CategoryRule, MatchType, Transaction, TransactionSplit
+from tests.error_helpers import error_of
 from tests.factories import make_category, make_rule, make_split, make_transaction
 
 AUTH = {"Authorization": f"Bearer {settings.api_token}"}
@@ -146,9 +147,9 @@ async def test_errors_come_in_the_documented_order(
         client, {"transaction_ids": [split_row.id], "category_id": retired.id}
     )
 
-    assert (no_category.status_code, "category" in no_category.json()["detail"]) == (404, True)
-    assert (no_row.status_code, "999999" in no_row.json()["detail"]) == (404, True)
-    assert (deactivated.status_code, "Retired" in deactivated.json()["detail"]) == (409, True)
+    assert (no_category.status_code, "category" in error_of(no_category).message) == (404, True)
+    assert (no_row.status_code, "999999" in error_of(no_row).message) == (404, True)
+    assert (deactivated.status_code, "Retired" in error_of(deactivated).message) == (409, True)
 
 
 async def test_learn_false_teaches_nothing(client: AsyncClient, session: AsyncSession) -> None:
@@ -213,7 +214,7 @@ async def test_an_unknown_id_is_404_naming_it_and_changes_nothing(
     )
 
     assert response.status_code == 404
-    assert "999998" in response.json()["detail"] and "999999" in response.json()["detail"]
+    assert "999998" in error_of(response).message and "999999" in error_of(response).message
     assert await _snapshot(session) == before
 
 
@@ -234,7 +235,7 @@ async def test_a_split_row_is_409_naming_it_and_changes_nothing(
     )
 
     assert response.status_code == 409
-    assert str(split_row.id) in response.json()["detail"]
+    assert str(split_row.id) in error_of(response).message
     assert await _snapshot(session) == before
 
 
@@ -253,8 +254,8 @@ async def test_unknown_and_split_together_answer_404_with_the_unknown_ids_only(
     )
 
     assert response.status_code == 404
-    assert "999999" in response.json()["detail"]
-    assert str(split_row.id) not in response.json()["detail"]
+    assert "999999" in error_of(response).message
+    assert str(split_row.id) not in error_of(response).message
 
 
 async def test_an_unknown_category_is_404(client: AsyncClient, session: AsyncSession) -> None:
@@ -272,7 +273,7 @@ async def test_a_deactivated_category_is_409(client: AsyncClient, session: Async
     response = await _bulk(client, {"transaction_ids": [row.id], "category_id": category.id})
 
     assert response.status_code == 409
-    assert "Retired" in response.json()["detail"]
+    assert "Retired" in error_of(response).message
 
 
 async def test_an_empty_list_repeated_ids_and_too_many_ids_are_422(

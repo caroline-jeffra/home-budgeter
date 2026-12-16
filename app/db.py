@@ -9,6 +9,8 @@ from app.config import settings
 CONNECTION_TIMEOUTS = (
     "-c lock_timeout=5s -c statement_timeout=30s -c idle_in_transaction_session_timeout=60s"
 )
+CONNECTION_OPTIONS = f"{CONNECTION_TIMEOUTS} -c timezone=UTC"
+"""The app's session settings; `timezone=UTC` makes every offset it reads or sends UTC."""
 
 # Lock wait cut short by `lock_timeout`, and a deadlock the database broke by picking a loser.
 RETRYABLE_LOCK_ERRORS = frozenset({"55P03", "40P01"})
@@ -16,8 +18,10 @@ LOCK_CONFLICT_DETAIL = "Another request is changing this data; retry in a moment
 
 engine = create_async_engine(
     settings.database_url,
-    connect_args={"options": CONNECTION_TIMEOUTS},
+    connect_args={"options": CONNECTION_OPTIONS},
     pool_pre_ping=True,
+    # A file's values travel as statement parameters; keep them out of every error's text.
+    hide_parameters=True,
 )
 
 SessionLocal = async_sessionmaker[AsyncSession](engine, expire_on_commit=False)

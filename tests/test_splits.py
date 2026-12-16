@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models import CategorizedBy, Transaction
+from tests.error_helpers import error_of
 from tests.factories import (
     make_category,
     make_rule,
@@ -157,8 +158,8 @@ async def test_raising_beyond_the_remainder_is_422_naming_the_shortfall(
     )
 
     assert response.status_code == 422
-    assert "600 cents" in response.json()["detail"]
-    assert "short by 200" in response.json()["detail"]
+    assert "600 cents" in error_of(response).message
+    assert "short by 200" in error_of(response).message
     after = _ok(await client.get(_url(row), headers=AUTH))
     assert [s["amount_cents"] for s in after["splits"]] == [-400, -600]
 
@@ -180,8 +181,8 @@ async def test_raising_a_row_with_no_remainder_names_the_shortfall(
     response = await client.patch(_url(row, categorized), json={"amount_cents": -950}, headers=AUTH)
 
     assert response.status_code == 422
-    assert "0 cents" in response.json()["detail"]
-    assert "short by 50" in response.json()["detail"]
+    assert "0 cents" in error_of(response).message
+    assert "short by 50" in error_of(response).message
 
 
 async def test_giving_the_remainder_a_category_makes_it_an_ordinary_split(
@@ -205,7 +206,7 @@ async def test_the_remainders_amount_cannot_be_edited(
     response = await client.patch(_url(row, remainder), json={"amount_cents": -500}, headers=AUTH)
 
     assert response.status_code == 422
-    assert "remainder" in response.json()["detail"]
+    assert "remainder" in error_of(response).message
 
 
 async def test_deleting_a_split_moves_its_amount_to_the_remainder(
@@ -272,7 +273,7 @@ async def test_post_with_no_remainder_is_422(client: AsyncClient, session: Async
     )
 
     assert response.status_code == 422
-    assert "lower a split first" in response.json()["detail"]
+    assert "lower a split first" in error_of(response).message
 
 
 async def test_post_beyond_the_remainder_is_422_naming_the_shortfall(
@@ -286,7 +287,7 @@ async def test_post_beyond_the_remainder_is_422_naming_the_shortfall(
     )
 
     assert response.status_code == 422
-    assert "short by 100" in response.json()["detail"]
+    assert "short by 100" in error_of(response).message
 
 
 async def test_a_body_with_an_extra_field_is_422(
@@ -332,12 +333,12 @@ async def test_a_zero_or_wrongly_signed_amount_is_422_naming_the_sign(
             _url(row, categorized), json={"amount_cents": amount}, headers=AUTH
         )
         assert (carve.status_code, edit.status_code) == (422, 422), amount
-        assert "negative" in carve.json()["detail"]
+        assert "negative" in error_of(carve).message
     wrong = await client.post(
         _url(inflow), json={"category_id": food.id, "amount_cents": -100}, headers=AUTH
     )
     assert wrong.status_code == 422
-    assert "positive" in wrong.json()["detail"]
+    assert "positive" in error_of(wrong).message
 
 
 async def test_a_deactivated_category_is_409(client: AsyncClient, session: AsyncSession) -> None:
@@ -364,15 +365,15 @@ async def test_unknown_things_are_404_in_the_documented_order(
     unknown_row = await client.post(
         _url(999_999), json={"category_id": 999_998, "amount_cents": -1}, headers=AUTH
     )
-    assert "transaction" in unknown_row.json()["detail"]
+    assert "transaction" in error_of(unknown_row).message
     unknown_split = await client.patch(
         _url(row, 999_999), json={"category_id": 999_998}, headers=AUTH
     )
-    assert "split" in unknown_split.json()["detail"]
+    assert "split" in error_of(unknown_split).message
     unknown_category = await client.patch(
         _url(row, categorized), json={"category_id": 999_998}, headers=AUTH
     )
-    assert "category" in unknown_category.json()["detail"]
+    assert "category" in error_of(unknown_category).message
     assert (await client.delete(_url(row, 999_999), headers=AUTH)).status_code == 404
     # A split of another row is not found under this one.
     assert (

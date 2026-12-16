@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db import engine
+from app.errors import ErrorCode
 from app.jobs import claim_job, enqueue_import, fail_counted, seconds_until_claimable
 from app.models import ImportJobStatus
 from app.runner import RunOutcome, run_next
@@ -95,7 +96,7 @@ async def test_a_requeued_job_backdated_to_due_runs_on_the_next_wake_up(real: Re
     async with real.session() as session:  # one counted failure: due again in 10 s
         claimed = await claim_job(session)
         assert claimed is not None
-        await fail_counted(session, claimed, 500, "boom")
+        await fail_counted(session, claimed, 500, ErrorCode.INTERNAL, "boom")
         await session.commit()
     worker = Worker(max_wait=0.3)
     start(real, worker)
@@ -120,7 +121,9 @@ async def test_the_wait_is_the_first_jobs_remaining_delay_not_zero(real: RealDb)
         claimed = await claim_job(session)
         assert claimed is not None
         assert claimed.id == first
-        await fail_counted(session, claimed, 500, "boom")  # first job: due in 10 s
+        await fail_counted(
+            session, claimed, 500, ErrorCode.INTERNAL, "boom"
+        )  # first job: due in 10 s
         await session.commit()
 
     async with real.session() as session:

@@ -6,6 +6,7 @@ from httpx import AsyncClient, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from tests.error_helpers import details_of
 from tests.import_helpers import bytes_upload, upload_and_run
 
 AUTH = {"Authorization": f"Bearer {settings.api_token}"}
@@ -96,7 +97,7 @@ async def test_the_monthly_ritual_end_to_end(client: AsyncClient, session: Async
             f"/transactions?account_id={account['id']}&date_from=2026-04-01&date_to=2026-04-30",
             headers=AUTH,
         )
-    )
+    )["items"]
     first_grocery, second_grocery = sorted(
         t["id"] for t in listed if t["description"] == "albert heijn amsterdam"
     )
@@ -124,7 +125,9 @@ async def test_the_monthly_ritual_end_to_end(client: AsyncClient, session: Async
     )
     assert (rent["also_categorized"], groceries["also_categorized"]) == (0, 1)
     assert salary["rule_id"] is not None
-    second = _ok(await client.get(f"/transactions?account_id={account['id']}", headers=AUTH))
+    second = _ok(await client.get(f"/transactions?account_id={account['id']}", headers=AUTH))[
+        "items"
+    ]
     assert {t["id"]: t["category_id"] for t in second}[second_grocery] == ids["Groceries"]
 
     april = _ok(await client.get("/budget-periods/2026-04/status", headers=AUTH))
@@ -158,7 +161,7 @@ async def test_the_monthly_ritual_end_to_end(client: AsyncClient, session: Async
     assert may["balanced"] is False
     refused = await client.post("/budget-periods/2026-05/activate", headers=AUTH)
     assert refused.status_code == 422
-    assert refused.json()["detail"]["difference_cents"] == 160_000
+    assert details_of(refused)["difference_cents"] == 160_000
     _ok(
         await client.put(
             f"/budget-periods/2026-05/allocations/{ids['Savings']}",

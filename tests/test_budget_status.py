@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models import Category, CategoryKind, PeriodState
+from tests.error_helpers import error_of
 from tests.factories import (
     make_account,
     make_budget_allocation,
@@ -370,6 +371,6 @@ async def test_splits_of_a_matched_row_cannot_be_written(
     delete = await client.delete(f"{base}/{split['id']}", headers=AUTH)
 
     assert [r.status_code for r in (carve, edit, delete)] == [409, 409, 409]
-    assert "transfer match" in carve.json()["detail"]
+    assert "transfer match" in error_of(carve).message
     shown = (await client.get(base, headers=AUTH)).json()
     assert shown["transfer_match_id"] == match.id

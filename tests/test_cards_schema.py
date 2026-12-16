@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models import BankName
+from tests.error_helpers import error_of
 from tests.factories import (
     make_account,
     make_card,
@@ -111,10 +112,10 @@ async def test_csv_import_into_an_ics_account_is_422(
     account = await make_account(session, bank_name=BankName.ICS)
 
     response = await client.post(
-        f"/accounts/{account.id}/import",
+        f"/accounts/{account.id}/imports",
         files={"file": ("export.csv", b"anything", "text/csv")},
         headers=AUTH,
     )
 
-    assert response.status_code == 422
-    assert "statements" in response.json()["detail"]
+    assert (response.status_code, error_of(response).code) == (422, "csv_unsupported_account")
+    assert "statements" in error_of(response).message

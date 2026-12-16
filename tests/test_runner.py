@@ -1,8 +1,10 @@
 """Tests for running one claimed import job and recording its outcome."""
 
 import hashlib
+import logging
 from functools import partial
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import ANY
 
 import pytest
@@ -10,10 +12,12 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import DataError, IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.errors import INTERNAL_MESSAGE
 from app.importer import ImportRejected, import_csv
+from app.ingest import UnsupportedProfile
 from app.jobs import enqueue_import
 from app.models import BankName, ImportBatch, ImportJob, ImportJobStatus, Transaction
-from app.runner import MAX_DETAIL_CHARS, RunOutcome, run_next
+from app.runner import RunOutcome, run_next
 from app.void import void_batch
 from tests.factories import make_account
 from tests.test_continuity import NEXT_LINE, RESTATED_TRTP_LINE
@@ -146,19 +150,26 @@ async def test_a_bank_without_a_csv_profile_fails_with_422(session: AsyncSession
     assert job.status is FAILED
     assert job.error == {
         "status": 422,
-        "detail": "ics accounts have no CSV import; they import from statements",
+        "code": "csv_unsupported_account",
+        "message": "ics accounts have no CSV import; they import from statements",
+        "details": None,
     }
     assert await stored(session, account_id) == (0, 0)
 
 
-async def test_bytes_that_decode_in_neither_encoding_fail_with_400(session: AsyncSession) -> None:
+async def test_bytes_that_decode_in_neither_encoding_fail_with_422(session: AsyncSession) -> None:
     account = await make_account(session, bank_name="abn_amro")
     account_id = account.id
 
     outcome, job = await run_upload(session, account_id, csv_bytes([HEADER, BEA_LINE]) + b"\x81")
 
     assert outcome is RunOutcome.FAILED
-    assert job.error == {"status": 400, "detail": "File is neither UTF-8 nor cp1252"}
+    assert job.error == {
+        "status": 422,
+        "code": "csv_encoding",
+        "message": "File is neither UTF-8 nor cp1252",
+        "details": None,
+    }
     assert await stored(session, account_id) == (0, 0)
 
 
@@ -196,7 +207,9 @@ async def test_a_file_stored_as_a_voided_batch_fails_with_409(session: AsyncSess
     assert outcome is RunOutcome.FAILED
     assert second.error == {
         "status": 409,
-        "detail": (
+        "code": "file_voided",
+        "details": None,
+        "message": (
             f"this file was imported as batch {batch_id} and voided: "
             "bank restated 08-08; upload a fresh export"
         ),
@@ -204,20 +217,25 @@ async def test_a_file_stored_as_a_voided_batch_fails_with_409(session: AsyncSess
     assert await stored(session, account_id) == (0, 1)
 
 
-async def test_a_bank_that_exports_no_running_balance_fails_with_501(
+async def test_a_bank_that_exports_no_running_balance_fails_with_422(
     session: AsyncSession,
 ) -> None:
     account = await make_account(session, bank_name="abn_amro")
     account_id = account.id
     importer = partial(
         import_csv,
-        rows_importer=raising(NotImplementedError("X exports no running balance; not built.")),
+        rows_importer=raising(UnsupportedProfile("X exports no running balance; not built.")),
     )
 
     outcome, job = await run_upload(session, account_id, csv_bytes(TWO_ROWS), importer=importer)
 
     assert outcome is RunOutcome.FAILED
-    assert job.error == {"status": 501, "detail": "X exports no running balance; not built."}
+    assert job.error == {
+        "status": 422,
+        "code": "csv_unsupported_account",
+        "message": "X exports no running balance; not built.",
+        "details": None,
+    }
     assert await stored(session, account_id) == (0, 0)
 
 
@@ -235,9 +253,9 @@ async def test_a_shifted_row_stores_a_job_error_without_its_iban_or_description(
     assert outcome is RunOutcome.FAILED
     assert job.error is not None
     assert job.error["status"] == 422
-    assert job.error["detail"].startswith("line 2, amount: ")
+    assert job.error["message"].startswith("line 2, amount: ")
     for secret in ("NL12ABNA", "Jansen", "Overboeking"):
-        assert secret not in job.error["detail"]
+        assert secret not in job.error["message"]
 
 
 async def test_a_row_that_does_not_parse_fails_with_422(session: AsyncSession) -> None:
@@ -250,18 +268,24 @@ async def test_a_row_that_does_not_parse_fails_with_422(session: AsyncSession) -
     assert outcome is RunOutcome.FAILED
     assert job.error is not None
     assert job.error["status"] == 422
-    assert "line 2" in job.error["detail"]
+    assert job.error["code"] == "csv_format"
+    assert "line 2" in job.error["message"]
     assert await stored(session, account_id) == (0, 0)
 
 
-async def test_a_file_without_transactions_fails_with_400(session: AsyncSession) -> None:
+async def test_a_file_without_transactions_fails_with_422(session: AsyncSession) -> None:
     account = await make_account(session, bank_name="abn_amro")
     account_id = account.id
 
     outcome, job = await run_upload(session, account_id, csv_bytes([HEADER]))
 
     assert outcome is RunOutcome.FAILED
-    assert job.error == {"status": 400, "detail": "File has no transactions"}
+    assert job.error == {
+        "status": 422,
+        "code": "csv_empty",
+        "message": "File has no transactions",
+        "details": None,
+    }
     assert await stored(session, account_id) == (0, 0)
 
 
@@ -280,11 +304,12 @@ async def test_a_balance_conflict_fails_with_409_and_the_conflict_list(
     assert job.status is FAILED
     assert job.error == {
         "status": 409,
-        "detail": {
-            "message": (
-                "The file disagrees with stored rows where they overlap. "
-                "Nothing was imported; void the stored batch to replace it."
-            ),
+        "code": "balance_conflict",
+        "message": (
+            "The file disagrees with stored rows where they overlap. "
+            "Nothing was imported; void the stored batch to replace it."
+        ),
+        "details": {
             "conflicts": [
                 {
                     "booked_on": "2026-08-08",
@@ -312,7 +337,9 @@ async def test_a_lock_timeout_or_deadlock_is_retried_with_a_409(
     assert (job.status, job.failures) == (QUEUED, 1)
     assert job.error == {
         "status": 409,
-        "detail": "Another request is changing this data; retry in a moment.",
+        "code": "locked",
+        "message": "Another request is changing this data; retry in a moment.",
+        "details": None,
     }
     assert await stored(session, account_id) == (0, 0)
 
@@ -343,7 +370,9 @@ async def test_a_row_collision_is_retried_with_a_409(session: AsyncSession) -> N
     assert (job.status, job.failures) == (QUEUED, 1)
     assert job.error == {
         "status": 409,
-        "detail": (
+        "code": "import_changed",
+        "details": None,
+        "message": (
             "A row in this file collided with a transaction written during the "
             "import. Nothing was imported; retry the upload."
         ),
@@ -359,7 +388,12 @@ async def test_an_unexpected_exception_is_retried_and_fails_with_500_on_the_thir
     importer = partial(import_csv, rows_importer=raising(RuntimeError("boom")))
     outcome, job = await run_upload(session, account_id, csv_bytes(TWO_ROWS), importer=importer)
     assert outcome is RunOutcome.RETRIED
-    assert job.error == {"status": 500, "detail": "RuntimeError: boom"}
+    assert job.error == {
+        "status": 500,
+        "code": "internal",
+        "message": INTERNAL_MESSAGE,
+        "details": None,
+    }
 
     await make_due(session, job)
     assert await run_next(session, job.id, importer=importer) is RunOutcome.RETRIED
@@ -368,7 +402,12 @@ async def test_an_unexpected_exception_is_retried_and_fails_with_500_on_the_thir
 
     await session.refresh(job)
     assert (job.status, job.failures, job.attempts) == (FAILED, 3, 3)
-    assert job.error == {"status": 500, "detail": "RuntimeError: boom"}
+    assert job.error == {
+        "status": 500,
+        "code": "internal",
+        "message": INTERNAL_MESSAGE,
+        "details": None,
+    }
     assert await stored(session, account_id) == (0, 0)
     raw = await session.scalar(select(ImportJob.raw_bytes).where(ImportJob.id == job.id))
     assert raw is None
@@ -393,8 +432,9 @@ async def test_a_value_the_database_cannot_store_fails_with_422_and_is_not_retri
     assert (job.status, job.failures) == (FAILED, 0)
     assert job.error == {
         "status": 422,
-        "detail": "The file holds a value the database cannot store: "
-        "text fields cannot contain NUL",
+        "code": "csv_format",
+        "message": "The file holds a value the database cannot store",
+        "details": None,
     }
     assert await stored(session, account_id) == (0, 0)
 
@@ -412,19 +452,12 @@ async def test_an_unexpected_database_error_stores_no_statement_or_row_values(
     outcome, job = await run_upload(session, account_id, csv_bytes(TWO_ROWS), importer=importer)
 
     assert outcome is RunOutcome.RETRIED
-    assert job.error == {"status": 500, "detail": "ProgrammingError: column does not exist"}
-
-
-async def test_a_stored_error_detail_is_capped(session: AsyncSession) -> None:
-    account = await make_account(session, bank_name="abn_amro")
-    account_id = account.id
-    importer = partial(import_csv, rows_importer=raising(RuntimeError("x" * 5000)))
-
-    _, job = await run_upload(session, account_id, csv_bytes(TWO_ROWS), importer=importer)
-
-    assert job.error is not None
-    assert len(job.error["detail"]) == MAX_DETAIL_CHARS
-    assert job.error["detail"].endswith("…")
+    assert job.error == {
+        "status": 500,
+        "code": "internal",
+        "message": INTERNAL_MESSAGE,
+        "details": None,
+    }
 
 
 async def test_a_retried_job_then_imports_once_the_cause_is_gone(session: AsyncSession) -> None:
@@ -464,3 +497,53 @@ async def test_the_stored_raw_bytes_hash_matches_the_batch(session: AsyncSession
 
     batch = await session.get_one(ImportBatch, job.import_batch_id)
     assert batch.file_sha256 == hashlib.sha256(raw).hexdigest()
+
+
+async def test_a_stray_value_error_takes_the_retry_path_and_is_stored_as_internal(
+    session: AsyncSession,
+) -> None:
+    account = await make_account(session, bank_name="abn_amro")
+    account_id = account.id
+    importer = partial(import_csv, rows_importer=raising(ValueError("secret ALBERT HEIJN 1234")))
+
+    outcome, job = await run_upload(session, account_id, csv_bytes(TWO_ROWS), importer=importer)
+
+    assert outcome is RunOutcome.RETRIED
+    assert (job.status, job.failures) == (QUEUED, 1)
+    assert job.error == {
+        "status": 500,
+        "code": "internal",
+        "message": INTERNAL_MESSAGE,
+        "details": None,
+    }
+    assert await stored(session, account_id) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    ("error", "sqlstate"),
+    [
+        (DataError, "22021"),
+        (ProgrammingError, "42703"),
+    ],
+)
+async def test_a_database_error_is_logged_without_the_files_values(
+    session: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+    error: type[Exception],
+    sqlstate: str,
+) -> None:
+    logging.getLogger("app.runner").disabled = False
+    account = await make_account(session, bank_name="abn_amro")
+    account_id = account.id
+    orig = SimpleNamespace(sqlstate=sqlstate, args=("ALBERT HEIJN 1234",))
+    broken = error("INSERT INTO transactions", ROW_VALUES, cast(BaseException, orig))
+    importer = partial(import_csv, rows_importer=raising(broken))
+
+    with caplog.at_level(logging.DEBUG, logger="app.runner"):
+        await run_upload(session, account_id, csv_bytes(TWO_ROWS), importer=importer)
+
+    assert sqlstate in caplog.text
+    assert error.__name__ in caplog.text
+    assert "HEIJN" not in caplog.text
+    assert "4599" not in caplog.text
+    assert not any(record.exc_info for record in caplog.records)

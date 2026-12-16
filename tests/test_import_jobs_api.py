@@ -13,15 +13,22 @@ from app.config import settings
 from app.db import engine
 from app.models import ImportJob, ImportJobStatus
 from app.schemas import ImportResult
+from tests.error_helpers import error_of
 from tests.factories import make_account, make_import_batch, make_import_job
 
 AUTH = {"Authorization": f"Bearer {settings.api_token}"}
 
-ERROR = {"status": 422, "detail": "line 2: bad row"}
+ERROR = {
+    "status": 422,
+    "code": "csv_format",
+    "message": "line 2: bad row",
+    "details": None,
+}
 CONFLICT_ERROR = {
     "status": 409,
-    "detail": {
-        "message": "The file disagrees with stored rows where they overlap.",
+    "code": "balance_conflict",
+    "message": "The file disagrees with stored rows where they overlap.",
+    "details": {
         "conflicts": [
             {"booked_on": "2026-08-08", "expected_before_cents": 1, "actual_before_cents": 2}
         ],
@@ -142,7 +149,7 @@ async def test_a_failed_job_shows_its_error(client: AsyncClient, session: AsyncS
     assert body["batch_id"] is None
 
 
-async def test_a_failed_job_shows_a_balance_conflict_as_its_detail(
+async def test_a_failed_job_shows_a_balance_conflict_as_its_details(
     client: AsyncClient, session: AsyncSession
 ) -> None:
     job = await make_import_job(
@@ -168,7 +175,7 @@ async def test_an_unknown_job_is_404(client: AsyncClient) -> None:
     response = await client.get("/import-jobs/999999", headers=AUTH)
 
     assert response.status_code == 404
-    assert response.json()["detail"] == "No import job with id 999999"
+    assert error_of(response).message == "No import job with id 999999"
 
 
 @pytest.mark.parametrize("path", ["/import-jobs", "/import-jobs/1"])
@@ -183,7 +190,7 @@ async def test_jobs_are_listed_newest_first(client: AsyncClient, session: AsyncS
 
     body = (await client.get("/import-jobs", headers=AUTH)).json()
 
-    assert [job["id"] for job in body] == [third.id, second.id, first.id]
+    assert [job["id"] for job in body["items"]] == [third.id, second.id, first.id]
 
 
 async def test_the_list_filters_by_status(client: AsyncClient, session: AsyncSession) -> None:
@@ -194,7 +201,7 @@ async def test_the_list_filters_by_status(client: AsyncClient, session: AsyncSes
 
     body = (await client.get("/import-jobs", params={"status": "failed"}, headers=AUTH)).json()
 
-    assert [job["id"] for job in body] == [failed.id]
+    assert [job["id"] for job in body["items"]] == [failed.id]
 
 
 async def test_the_list_filters_by_account(client: AsyncClient, session: AsyncSession) -> None:
@@ -206,7 +213,7 @@ async def test_the_list_filters_by_account(client: AsyncClient, session: AsyncSe
         await client.get("/import-jobs", params={"account_id": account.id}, headers=AUTH)
     ).json()
 
-    assert [job["id"] for job in body] == [mine.id]
+    assert [job["id"] for job in body["items"]] == [mine.id]
 
 
 async def test_the_list_combines_both_filters(client: AsyncClient, session: AsyncSession) -> None:
@@ -221,7 +228,7 @@ async def test_the_list_combines_both_filters(client: AsyncClient, session: Asyn
         "/import-jobs", params={"status": "failed", "account_id": account.id}, headers=AUTH
     )
 
-    assert [job["id"] for job in response.json()] == [failed.id]
+    assert [job["id"] for job in response.json()["items"]] == [failed.id]
 
 
 async def test_the_list_is_capped_at_limit(client: AsyncClient, session: AsyncSession) -> None:
@@ -230,7 +237,7 @@ async def test_the_list_is_capped_at_limit(client: AsyncClient, session: AsyncSe
 
     body = (await client.get("/import-jobs", params={"limit": 2}, headers=AUTH)).json()
 
-    assert len(body) == 2
+    assert len(body["items"]) == 2
 
 
 @pytest.mark.parametrize("limit", [0, 1001, -1])
@@ -264,7 +271,7 @@ async def test_listing_does_not_load_file_bytes(client: AsyncClient, session: As
 
     with statements() as seen:
         listed = await client.get("/import-jobs", headers=AUTH)
-        single = await client.get(f"/import-jobs/{listed.json()[0]['id']}", headers=AUTH)
+        single = await client.get(f"/import-jobs/{listed.json()['items'][0]['id']}", headers=AUTH)
 
     assert listed.status_code == single.status_code == 200
     jobs = [sql for sql in seen if "FROM import_jobs" in sql]
@@ -290,6 +297,6 @@ async def test_a_stored_job_still_lists_after_the_row_is_reloaded(
 
     body = (await client.get("/import-jobs", headers=AUTH)).json()
 
-    assert body[0]["id"] == job.id
-    assert body[0]["result"]["batch_id"] == batch.id
+    assert body["items"][0]["id"] == job.id
+    assert body["items"][0]["result"]["batch_id"] == batch.id
     assert isinstance(await session.get(ImportJob, job.id), ImportJob)

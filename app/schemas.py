@@ -13,7 +13,8 @@ from pydantic import (
 )
 
 from app.continuity import ChainBreak
-from app.ingest import Disagreement
+from app.errors import ErrorCode, ErrorDetails
+from app.ingest import MAX_CENTS, Disagreement
 from app.models import (
     BankName,
     CategorizedBy,
@@ -24,7 +25,6 @@ from app.models import (
 )
 
 MAX_ID = 2**31 - 1
-MAX_CENTS = 2**63 - 1
 
 Id = Annotated[int, Field(ge=1, le=MAX_ID)]
 """A row id: anything outside the database's integer range can match nothing."""
@@ -363,26 +363,13 @@ class ImportResult(BaseModel):
     categorized: int
 
 
-class BalanceConflictItem(BaseModel):
-    """One day where the file's opening balance disagrees with the stored chain."""
-
-    booked_on: date
-    expected_before_cents: int
-    actual_before_cents: int
-
-
-class BalanceConflict(BaseModel):
-    """The detail of a 409 when a file disagrees with stored rows where they overlap."""
-
-    message: str
-    conflicts: list[BalanceConflictItem]
-
-
 class ImportJobError(BaseModel):
-    """Why an import job failed: the HTTP status the import would have answered, and its detail."""
+    """Why an import job failed: the error body the import would have answered, and its status."""
 
     status: int
-    detail: str | BalanceConflict
+    code: ErrorCode
+    message: str
+    details: ErrorDetails
 
 
 class ImportJobRead(BaseModel):
@@ -500,3 +487,24 @@ class TransferMatchRead(BaseModel):
     gap_split_id: Id | None
     gap_cents: Cents
     gap_category_id: Id | None
+
+
+class TransactionPage(BaseModel):
+    """One page of transactions, newest first, and the cursor of the next page."""
+
+    items: list[TransactionRead]
+    next_cursor: str | None
+
+
+class ImportJobPage(BaseModel):
+    """One page of import jobs, newest first, and the cursor of the next page."""
+
+    items: list[ImportJobRead]
+    next_cursor: str | None
+
+
+class TransferMatchPage(BaseModel):
+    """One page of transfer matches, oldest first, and the cursor of the next page."""
+
+    items: list[TransferMatchRead]
+    next_cursor: str | None

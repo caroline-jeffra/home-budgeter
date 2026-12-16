@@ -82,11 +82,11 @@ jobs:
                     done
                     [ "$code" = "200" ] || { echo "FAIL: /health never returned 200"; exit 1; }
 
-                    code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE_URL/accounts")
-                    [ "$code" = "401" ] || { echo "FAIL: unauthenticated /accounts gave $code, want 401"; exit 1; }
+                    code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE_URL/v1/accounts")
+                    [ "$code" = "401" ] || { echo "FAIL: unauthenticated /v1/accounts gave $code, want 401"; exit 1; }
 
-                    code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $API_TOKEN" "$BASE_URL/accounts")
-                    [ "$code" = "200" ] || { echo "FAIL: authenticated /accounts gave $code, want 200"; exit 1; }
+                    code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $API_TOKEN" "$BASE_URL/v1/accounts")
+                    [ "$code" = "200" ] || { echo "FAIL: authenticated /v1/accounts gave $code, want 200"; exit 1; }
 
                     # Without a worker, accepted uploads would sit queued with no error anywhere.
                     sleep 5
