@@ -314,6 +314,8 @@ def test_help_lists_the_targets(work: Path) -> None:
         "test",
         "run",
         "worker",
+        "frontend",
+        "types",
     ):
         assert re.search(rf"^\s+{target}\s+\S", result.stdout, re.MULTILINE)
 

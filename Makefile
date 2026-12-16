@@ -11,7 +11,7 @@ MAKEFLAGS += --no-print-directory
 # .env.test is made. Order-only, so an existing file is never touched.
 SETUP := env-check .env.test docker-compose.override.yml
 
-.PHONY: help dev sync env-check db migrate check test run worker
+.PHONY: help dev sync env-check db migrate check test run worker frontend types
 
 help: ## List the targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-z-]+:.*## / { printf "  %-10s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -141,3 +141,11 @@ run: | $(SETUP) ## Start the development server with reload
 
 worker: | $(SETUP) ## Run the background import worker
 	uv run python -m app.worker
+
+frontend: ## Start the frontend dev server (Vite) on http://localhost:5173, proxied to the API
+	@[ -d frontend/node_modules ] || npm --prefix frontend ci
+	npm --prefix frontend run dev
+
+types: ## Regenerate the frontend's API types from openapi.json
+	@[ -d frontend/node_modules ] || npm --prefix frontend ci
+	npm --prefix frontend run gen:types
