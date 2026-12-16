@@ -347,7 +347,12 @@ class BudgetStatus(BaseModel):
 
 
 class ImportResult(BaseModel):
-    """The outcome of a CSV import."""
+    """The outcome of a CSV or statement import.
+
+    `volgnummer` is the statement's sequence number, null for a CSV. `transfers_matched` counts
+    the ICS payments this import matched as transfers, and `unmatched_card_payments` the ABN AMRO
+    payments to ICS still unmatched after it. For a statement, `gaps_opened` and `gaps_closed`
+    are null and `disagreements` is empty: its rows carry no running balance."""
 
     account_id: Id
     rows_read: int
@@ -361,6 +366,9 @@ class ImportResult(BaseModel):
     real_disagreements: int
     disagreements: list[Disagreement] | None
     categorized: int
+    volgnummer: int | None = None
+    transfers_matched: int = 0
+    unmatched_card_payments: int = 0
 
 
 class ImportJobError(BaseModel):

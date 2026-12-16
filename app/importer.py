@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.continuity import chain_breaks, classify, overlap_window
-from app.errors import BalanceConflict, BalanceConflictItem, ErrorCode
+from app.errors import BalanceConflict, BalanceConflictItem, ErrorCode, ErrorDetails
 from app.ingest import (
     NORMALIZER_VERSION,
     PROFILES,
@@ -28,9 +28,10 @@ from app.schemas import ImportResult
 class ImportRejected(Exception):
     """An import that cannot succeed as asked: an HTTP-shaped status, a detail, and a retry hint.
 
-    `detail` is text, or the balance conflict list. `transient` marks a failure another
-    attempt may get past (a collision with a concurrent write), as opposed to a verdict
-    on the file itself."""
+    `detail` is text, or the balance conflict list. `details` is the typed `details` of the
+    error body for a text detail that needs one, such as a statement's chain; a balance
+    conflict carries its own. `transient` marks a failure another attempt may get past (a
+    collision with a concurrent write), as opposed to a verdict on the file itself."""
 
     def __init__(
         self,
@@ -38,6 +39,7 @@ class ImportRejected(Exception):
         code: ErrorCode,
         detail: str | BalanceConflict,
         *,
+        details: ErrorDetails = None,
         transient: bool = False,
     ) -> None:
         """Keeps the status, the code, the detail and whether a retry may help."""
@@ -45,6 +47,7 @@ class ImportRejected(Exception):
         self.status = status
         self.code = code
         self.detail = detail
+        self.details = details
         self.transient = transient
 
 

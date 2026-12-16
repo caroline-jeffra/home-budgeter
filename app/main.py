@@ -259,7 +259,7 @@ IMPORT_ACCEPTED = {
 
 def _rejected(exc: ImportRejected) -> ApiError:
     """The HTTP error for a rejection, as the job would store it."""
-    details = None
+    details = exc.details
     message = str(exc)
     if not isinstance(exc.detail, str):
         details = BalanceConflictDetails(conflicts=exc.detail.conflicts)

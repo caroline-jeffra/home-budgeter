@@ -118,6 +118,9 @@ async def test_a_valid_file_succeeds_with_the_endpoints_body(session: AsyncSessi
         "real_disagreements": 0,
         "disagreements": [],
         "categorized": 0,
+        "volgnummer": None,
+        "transfers_matched": 0,
+        "unmatched_card_payments": 0,
     }
     assert job.import_batch_id == job.result["batch_id"]
     assert job.error is None

@@ -478,6 +478,9 @@ async def test_import_endpoint_inserts_rows(client: AsyncClient, session: AsyncS
         "real_disagreements": 0,
         "disagreements": [],
         "categorized": 0,
+        "volgnummer": None,
+        "transfers_matched": 0,
+        "unmatched_card_payments": 0,
     }
 
     count = await session.scalar(
@@ -508,6 +511,9 @@ async def test_import_endpoint_is_idempotent(client: AsyncClient, session: Async
         "real_disagreements": 0,
         "disagreements": None,
         "categorized": 0,
+        "volgnummer": None,
+        "transfers_matched": 0,
+        "unmatched_card_payments": 0,
     }
 
     count = await session.scalar(

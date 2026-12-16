@@ -300,3 +300,51 @@ async def test_a_stored_job_still_lists_after_the_row_is_reloaded(
     assert body["items"][0]["id"] == job.id
     assert body["items"][0]["result"]["batch_id"] == batch.id
     assert isinstance(await session.get(ImportJob, job.id), ImportJob)
+
+
+async def test_a_stored_result_without_the_statement_fields_reads_with_their_defaults(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    account = await make_account(session)
+    batch = await make_import_batch(session, account)
+    old = result_for(account.id, batch.id)
+    for key in ("volgnummer", "transfers_matched", "unmatched_card_payments"):
+        del old[key]
+    job = await make_import_job(
+        session,
+        account,
+        status=ImportJobStatus.SUCCEEDED,
+        raw_bytes=None,
+        import_batch_id=batch.id,
+        result=old,
+        finished_at=CLAIMED,
+    )
+
+    body = (await client.get(f"/import-jobs/{job.id}", headers=AUTH)).json()
+
+    assert body["result"] == result_for(account.id, batch.id)
+    assert (
+        body["result"]["volgnummer"],
+        body["result"]["transfers_matched"],
+        body["result"]["unmatched_card_payments"],
+    ) == (None, 0, 0)
+
+
+async def test_a_failed_job_shows_a_statement_chain_as_its_details(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    error = {
+        "status": 409,
+        "code": "statement_chain",
+        "message": "The statement does not continue its neighbour.",
+        "details": {
+            "neighbour_volgnummer": 6,
+            "expected_balance_cents": -1000,
+            "actual_balance_cents": -2000,
+        },
+    }
+    job = await make_import_job(session, status=ImportJobStatus.FAILED, raw_bytes=None, error=error)
+
+    body = (await client.get(f"/import-jobs/{job.id}", headers=AUTH)).json()
+
+    assert body["error"] == error

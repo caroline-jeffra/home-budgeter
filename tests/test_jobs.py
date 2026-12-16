@@ -7,7 +7,13 @@ from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.continuity import ChainBreak
-from app.errors import BalanceConflict, BalanceConflictDetails, BalanceConflictItem, ErrorCode
+from app.errors import (
+    BalanceConflict,
+    BalanceConflictDetails,
+    BalanceConflictItem,
+    ErrorCode,
+    StatementChainDetails,
+)
 from app.ingest import Disagreement
 from app.jobs import (
     LEASE_EXPIRED_DETAIL,
@@ -314,6 +320,27 @@ async def test_a_permanent_failure_counts_nothing_and_clears_the_bytes(
         details=BalanceConflictDetails(conflicts=conflict.conflicts),
     )
     assert job.finished_at is not None
+
+
+async def test_a_failure_with_typed_details_stores_them(session: AsyncSession) -> None:
+    job = await make_import_job(session)
+    chain = StatementChainDetails(
+        neighbour_volgnummer=6, expected_balance_cents=-1000, actual_balance_cents=-2000
+    )
+
+    assert await fail_job(
+        session,
+        await claimed(session, job),
+        409,
+        ErrorCode.STATEMENT_CHAIN,
+        "does not continue",
+        chain,
+    )
+
+    job = await reload(session, job)
+    assert ImportJobError.model_validate(job.error) == ImportJobError(
+        status=409, code=ErrorCode.STATEMENT_CHAIN, message="does not continue", details=chain
+    )
 
 
 async def test_a_job_past_its_lease_is_reclaimed_with_a_failure_counted(

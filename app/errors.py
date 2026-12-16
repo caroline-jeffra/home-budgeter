@@ -61,6 +61,9 @@ class ErrorCode(enum.StrEnum):
     CATEGORY_INACTIVE = "category_inactive"
     TRANSACTION_SPLIT = "transaction_split"
     TRANSFER_MATCHED = "transfer_matched"
+    STATEMENT_FORMAT = "statement_format"
+    STATEMENT_CHAIN = "statement_chain"
+    STATEMENT_CHANGED = "statement_changed"
 
 
 GENERIC_CODES: Mapping[int, ErrorCode] = {
@@ -120,7 +123,22 @@ class AllocationImbalanceDetails(BaseModel):
     difference_cents: int
 
 
-ErrorDetails = list[ValidationIssue] | BalanceConflictDetails | AllocationImbalanceDetails | None
+class StatementChainDetails(BaseModel):
+    """Where a statement's balance disagrees with its stored neighbour: the neighbour's
+    `volgnummer`, and the balance the chain expects and the one the statement carries."""
+
+    neighbour_volgnummer: int
+    expected_balance_cents: int
+    actual_balance_cents: int
+
+
+ErrorDetails = (
+    list[ValidationIssue]
+    | BalanceConflictDetails
+    | AllocationImbalanceDetails
+    | StatementChainDetails
+    | None
+)
 
 
 class ErrorBody(BaseModel):
@@ -130,7 +148,7 @@ class ErrorBody(BaseModel):
     `unknown_reference` carry a list of `ValidationIssue`; `balance_conflict` carries
     `BalanceConflictDetails`; `allocation_imbalance` carries `AllocationImbalanceDetails`;
     `already_exists` carries a `ValidationIssue` list when one field is to blame, otherwise null;
-    every other code carries null.
+    `statement_chain` carries `StatementChainDetails`; every other code carries null.
 
     The codes: `bad_request`, `unauthorized`, `not_found`, `route_not_found`,
     `method_not_allowed`, `conflict`, `payload_too_large`, `invalid_request`, `internal`,
@@ -138,7 +156,8 @@ class ErrorBody(BaseModel):
     `file_voided`, `import_busy`, `import_changed`, `category_in_use`, `period_closed`,
     `period_not_planned`, `period_out_of_order`, `split_remainder_protected`, `csv_format`,
     `csv_encoding`, `csv_empty`, `csv_unsupported_account`, `idempotency_key_reused`,
-    `allocation_imbalance`, `category_inactive`, `transaction_split` and `transfer_matched`."""
+    `allocation_imbalance`, `category_inactive`, `transaction_split`, `transfer_matched`,
+    `statement_format`, `statement_chain` and `statement_changed`."""
 
     code: ErrorCode
     message: str

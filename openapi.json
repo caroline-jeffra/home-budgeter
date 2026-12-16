@@ -925,7 +925,7 @@
         "type": "object"
       },
       "ErrorBody": {
-        "description": "The error: a code to branch on, a message for a person, and typed details.\n\n`details` is always present. By `code`: `invalid_request`, `invalid_cursor` and\n`unknown_reference` carry a list of `ValidationIssue`; `balance_conflict` carries\n`BalanceConflictDetails`; `allocation_imbalance` carries `AllocationImbalanceDetails`;\n`already_exists` carries a `ValidationIssue` list when one field is to blame, otherwise null;\nevery other code carries null.\n\nThe codes: `bad_request`, `unauthorized`, `not_found`, `route_not_found`,\n`method_not_allowed`, `conflict`, `payload_too_large`, `invalid_request`, `internal`,\n`invalid_cursor`, `locked`, `already_exists`, `unknown_reference`, `balance_conflict`,\n`file_voided`, `import_busy`, `import_changed`, `category_in_use`, `period_closed`,\n`period_not_planned`, `period_out_of_order`, `split_remainder_protected`, `csv_format`,\n`csv_encoding`, `csv_empty`, `csv_unsupported_account`, `idempotency_key_reused`,\n`allocation_imbalance`, `category_inactive`, `transaction_split` and `transfer_matched`.",
+        "description": "The error: a code to branch on, a message for a person, and typed details.\n\n`details` is always present. By `code`: `invalid_request`, `invalid_cursor` and\n`unknown_reference` carry a list of `ValidationIssue`; `balance_conflict` carries\n`BalanceConflictDetails`; `allocation_imbalance` carries `AllocationImbalanceDetails`;\n`already_exists` carries a `ValidationIssue` list when one field is to blame, otherwise null;\n`statement_chain` carries `StatementChainDetails`; every other code carries null.\n\nThe codes: `bad_request`, `unauthorized`, `not_found`, `route_not_found`,\n`method_not_allowed`, `conflict`, `payload_too_large`, `invalid_request`, `internal`,\n`invalid_cursor`, `locked`, `already_exists`, `unknown_reference`, `balance_conflict`,\n`file_voided`, `import_busy`, `import_changed`, `category_in_use`, `period_closed`,\n`period_not_planned`, `period_out_of_order`, `split_remainder_protected`, `csv_format`,\n`csv_encoding`, `csv_empty`, `csv_unsupported_account`, `idempotency_key_reused`,\n`allocation_imbalance`, `category_inactive`, `transaction_split`, `transfer_matched`,\n`statement_format`, `statement_chain` and `statement_changed`.",
         "properties": {
           "code": {
             "$ref": "#/components/schemas/ErrorCode"
@@ -943,6 +943,9 @@
               },
               {
                 "$ref": "#/components/schemas/AllocationImbalanceDetails"
+              },
+              {
+                "$ref": "#/components/schemas/StatementChainDetails"
               },
               {
                 "type": "null"
@@ -996,7 +999,10 @@
           "allocation_imbalance",
           "category_inactive",
           "transaction_split",
-          "transfer_matched"
+          "transfer_matched",
+          "statement_format",
+          "statement_chain",
+          "statement_changed"
         ],
         "title": "ErrorCode",
         "type": "string"
@@ -1067,6 +1073,9 @@
               },
               {
                 "$ref": "#/components/schemas/AllocationImbalanceDetails"
+              },
+              {
+                "$ref": "#/components/schemas/StatementChainDetails"
               },
               {
                 "type": "null"
@@ -1246,7 +1255,7 @@
         "type": "string"
       },
       "ImportResult": {
-        "description": "The outcome of a CSV import.",
+        "description": "The outcome of a CSV or statement import.\n\n`volgnummer` is the statement's sequence number, null for a CSV. `transfers_matched` counts\nthe ICS payments this import matched as transfers, and `unmatched_card_payments` the ABN AMRO\npayments to ICS still unmatched after it. For a statement, `gaps_opened` and `gaps_closed`\nare null and `disagreements` is empty: its rows carry no running balance.",
         "properties": {
           "account_id": {
             "maximum": 2147483647.0,
@@ -1327,6 +1336,27 @@
           "skipped": {
             "title": "Skipped",
             "type": "integer"
+          },
+          "transfers_matched": {
+            "default": 0,
+            "title": "Transfers Matched",
+            "type": "integer"
+          },
+          "unmatched_card_payments": {
+            "default": 0,
+            "title": "Unmatched Card Payments",
+            "type": "integer"
+          },
+          "volgnummer": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volgnummer"
           }
         },
         "required": [
@@ -1528,6 +1558,30 @@
           }
         },
         "title": "SplitUpdate",
+        "type": "object"
+      },
+      "StatementChainDetails": {
+        "description": "Where a statement's balance disagrees with its stored neighbour: the neighbour's\n`volgnummer`, and the balance the chain expects and the one the statement carries.",
+        "properties": {
+          "actual_balance_cents": {
+            "title": "Actual Balance Cents",
+            "type": "integer"
+          },
+          "expected_balance_cents": {
+            "title": "Expected Balance Cents",
+            "type": "integer"
+          },
+          "neighbour_volgnummer": {
+            "title": "Neighbour Volgnummer",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "neighbour_volgnummer",
+          "expected_balance_cents",
+          "actual_balance_cents"
+        ],
+        "title": "StatementChainDetails",
         "type": "object"
       },
       "TransactionCategorize": {

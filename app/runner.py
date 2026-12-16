@@ -97,10 +97,12 @@ async def run_claimed(
         await session.rollback()
         status = int(exc.status)
         if exc.transient:
-            retried = await fail_counted(session, claimed, status, exc.code, exc.detail)
+            retried = await fail_counted(
+                session, claimed, status, exc.code, exc.detail, exc.details
+            )
             outcome = _after_counted(retried)
         else:
-            failed = await fail_job(session, claimed, status, exc.code, exc.detail)
+            failed = await fail_job(session, claimed, status, exc.code, exc.detail, exc.details)
             outcome = RunOutcome.FAILED if failed else RunOutcome.LOST
     except DataError as exc:
         # The database refused a value in the file itself; another attempt cannot help.
