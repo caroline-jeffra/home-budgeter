@@ -1,2 +1,4 @@
 node_modules/
 dist/
+# Vite inlines VITE_* values into the public bundle: keep local env files out.
+.env*

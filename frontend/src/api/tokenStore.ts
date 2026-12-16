@@ -1,6 +1,20 @@
 export const TOKEN_KEY = "home-budgeter.token";
 
-type TokenStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+export type TokenStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+/**
+ * `window.localStorage` read on every call, not once: reading the property itself throws a
+ * `SecurityError` when storage is blocked, and here that happens inside the store's guards.
+ */
+export const browserStorage: TokenStorage = {
+  getItem: (key) => window.localStorage.getItem(key),
+  setItem: (key, value) => {
+    window.localStorage.setItem(key, value);
+  },
+  removeItem: (key) => {
+    window.localStorage.removeItem(key);
+  },
+};
 
 export interface TokenStore {
   get(): string | null;
@@ -13,21 +27,20 @@ export interface TokenStore {
 }
 
 /**
- * The one place that reads, writes and clears the token. Storage throws in some private
- * modes, so every call is guarded and a copy is kept in memory, which keeps the session
- * working until the tab closes.
+ * The one place that reads, writes and clears the token. The token in memory is the truth:
+ * it is read from storage once, at creation, and every later write to storage is best effort.
+ * Any storage call can throw (blocked or private storage, a full quota), so each is guarded;
+ * a failed write keeps the session working until the tab closes, and a failed delete still
+ * signs the session out.
  */
 export function createTokenStore(storage: TokenStorage): TokenStore {
   const listeners = new Set<() => void>();
   let memory: string | null = null;
   let notice: string | null = null;
-
-  function read(): string | null {
-    try {
-      return storage.getItem(TOKEN_KEY);
-    } catch {
-      return memory;
-    }
+  try {
+    memory = storage.getItem(TOKEN_KEY);
+  } catch {
+    // nothing readable: start signed out
   }
 
   function notify(): void {
@@ -35,7 +48,7 @@ export function createTokenStore(storage: TokenStorage): TokenStore {
   }
 
   return {
-    get: read,
+    get: () => memory,
     set(token) {
       memory = token;
       notice = null;
@@ -52,7 +65,7 @@ export function createTokenStore(storage: TokenStorage): TokenStore {
       try {
         storage.removeItem(TOKEN_KEY);
       } catch {
-        // nothing stored to remove
+        // a stale copy may survive in storage; this session is signed out regardless
       }
       notify();
     },
