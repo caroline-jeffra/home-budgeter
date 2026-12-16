@@ -91,6 +91,11 @@ jobs:
         needs: [test, frontend]
         if: github.ref == 'refs/heads/main'
         runs-on: ubuntu-latest
+        # One deploy at a time: two merges in quick succession share the checkout and the
+        # Docker daemon. A queued deploy waits rather than cancelling the one in progress.
+        concurrency:
+            group: deploy
+            cancel-in-progress: false
         steps:
           - uses: appleboy/ssh-action@v1
             env:
@@ -101,6 +106,8 @@ jobs:
                 host: ${{ secrets.DEPLOY_HOST }}
                 username: deploy
                 key: ${{ secrets.DEPLOY_SSH_KEY }}
+                # The server builds the frontend (npm ci, Vite) as well as the backend image.
+                command_timeout: 25m
                 script: |
                     set -euo pipefail
                     cd /srv/home-budgeter
@@ -113,6 +120,7 @@ jobs:
                     code=""
                     home=""
                     page=$(mktemp)
+                    trap 'rm -f "$page"' EXIT
                     for i in $(seq 1 30); do
                         code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE_URL/health") || code=000
                         home=$(curl -s -o "$page" -w '%{http_code} %{content_type}' "$BASE_URL/") || home=000
@@ -140,6 +148,7 @@ jobs:
                     # The gate passed, so this build is the one to roll back to. A build that never
                     # got here is never tagged, and the prune below only removes dangling images.
                     docker tag home-budgeter-caddy:latest home-budgeter-caddy:last-good
-                    docker builder prune -f --keep-storage 5GB
+                    # Housekeeping after a passed gate must not turn the deploy red.
+                    docker builder prune -f --keep-storage 5GB || echo "WARN: build cache prune failed"
 
                     echo "gate: all five checks passed"
