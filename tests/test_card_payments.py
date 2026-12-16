@@ -34,7 +34,7 @@ from tests.test_ingest import HEADER
 
 DAY = date(2026, 1, 15)
 PAYMENT_WORDING = "SEPA Incasso International Card Services BV"
-ICS_WORDING = "Incasso betaling"
+ICS_WORDING = "IDEAL BETALING, DANK U"
 WAIT = 10
 
 
@@ -148,10 +148,13 @@ async def test_amounts_that_differ_are_not_matched(session: AsyncSession) -> Non
     assert await _matches(session) == 0
 
 
-async def test_a_same_amount_refund_is_not_the_payment(session: AsyncSession) -> None:
+@pytest.mark.parametrize("text", ["Refund Albert Heijn 1234", "CREDITRENTE"])
+async def test_a_same_amount_refund_or_interest_is_not_the_payment(
+    session: AsyncSession, text: str
+) -> None:
     abn, ics = await _abn(session), await _ics(session)
     payment = await _payment(session, abn)
-    refund = await _received(session, ics, text="Refund Albert Heijn 1234")
+    refund = await _received(session, ics, text=text)
 
     assert await match_card_payments(session, [payment.id, refund.id]) == 0
     assert [row.id for row in await unmatched_card_payments(session)] == [payment.id]

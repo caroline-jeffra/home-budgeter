@@ -20,8 +20,10 @@ from app.schemas import TransferMatchCreate
 
 ABN_PAYMENT_PATTERN = "international card services"
 """What an ABN AMRO row's text holds when it pays the card, after whitespace and case folding."""
-ICS_PAYMENT_PATTERN = "incasso betaling"
-"""What an ICS statement's payment row says, after whitespace and case folding."""
+ICS_PAYMENT_PATTERN = "betaling, dank u"
+"""What an ICS statement's payment row says, after whitespace and case folding: a real
+statement's iDEAL payment reads "IDEAL BETALING, DANK U". Credit interest ("CREDITRENTE") and
+merchant refunds are inflows too, and must not match."""
 MATCH_WINDOW_DAYS = 5
 MATCHER_LOCK_CLASS = 7_301
 """The first key of the matcher's advisory lock. The account locks take a single key, and the

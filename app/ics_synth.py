@@ -74,7 +74,7 @@ FOREIGN_SHOPS = (
 CURRENCIES = ("USD", "GBP", "CHF", "SEK", "JPY")
 HOLDER = "Mw. T. Testpersoon"
 VORIG_SALDO = "VORIG SALDO"
-PAYMENT = "Incasso betaling"
+PAYMENT = "IDEAL BETALING, DANK U"
 
 
 class Variant(StrEnum):
