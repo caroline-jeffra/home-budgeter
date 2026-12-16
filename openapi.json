@@ -366,7 +366,7 @@
         "type": "object"
       },
       "BudgetStatus": {
-        "description": "How a month stands, computed from its transactions by transaction date.",
+        "description": "How a month stands, computed from its transactions by transaction date.\n\n`provisional` is true while a card statement that covers the month's spending may still be\nmissing: for an ICS account with a statement, the month is provisional until the first\nstatement dated after it is stored, is either at least 7 days after the month's end or\nfollowed by the next statement, and follows a stored statement or is the account's first.\nA month with no such account is never provisional. `unmatched_card_payments` lists the\nmonth's ABN AMRO payments to ICS, by transaction date, that are on no transfer match.",
         "properties": {
           "allocated_total_cents": {
             "title": "Allocated Total Cents",
@@ -394,11 +394,22 @@
             "title": "Period",
             "type": "string"
           },
+          "provisional": {
+            "title": "Provisional",
+            "type": "boolean"
+          },
           "state": {
             "$ref": "#/components/schemas/PeriodState"
           },
           "uncategorized": {
             "$ref": "#/components/schemas/UncategorizedStatus"
+          },
+          "unmatched_card_payments": {
+            "items": {
+              "$ref": "#/components/schemas/UnmatchedCardPayment"
+            },
+            "title": "Unmatched Card Payments",
+            "type": "array"
           }
         },
         "required": [
@@ -409,7 +420,9 @@
           "uncategorized",
           "excluded_transfer_rows",
           "allocated_total_cents",
-          "balanced"
+          "balanced",
+          "provisional",
+          "unmatched_card_payments"
         ],
         "title": "BudgetStatus",
         "type": "object"
@@ -2101,6 +2114,40 @@
           "outflow_cents"
         ],
         "title": "UncategorizedStatus",
+        "type": "object"
+      },
+      "UnmatchedCardPayment": {
+        "description": "An ABN AMRO payment to ICS that is on no transfer match.",
+        "properties": {
+          "account_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Account Id",
+            "type": "integer"
+          },
+          "amount_cents": {
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "booked_on": {
+            "format": "date",
+            "title": "Booked On",
+            "type": "string"
+          },
+          "transaction_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Transaction Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "transaction_id",
+          "account_id",
+          "booked_on",
+          "amount_cents"
+        ],
+        "title": "UnmatchedCardPayment",
         "type": "object"
       },
       "ValidationIssue": {

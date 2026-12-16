@@ -51,13 +51,16 @@ def _paid_to_ics(bank: BankName) -> ColumnElement[bool]:
     )
 
 
-async def _unmatched(session: AsyncSession, bank: BankName, pattern: str) -> list[Transaction]:
+async def _unmatched(
+    session: AsyncSession, bank: BankName, pattern: str, *where: ColumnElement[bool]
+) -> list[Transaction]:
     """The unmatched rows that pay the card (ABN AMRO) or receive the payment (ICS)."""
     rows = await session.scalars(
         select(Transaction)
         .join(Account, Account.id == Transaction.account_id)
         .where(
             _paid_to_ics(bank),
+            *where,
             ~select(TransferMatchRow.transaction_id)
             .where(TransferMatchRow.transaction_id == Transaction.id)
             .exists(),
@@ -74,11 +77,10 @@ async def unmatched_card_payments(
     """The ABN AMRO payments to ICS that are on no transfer match, oldest id first.
 
     `transacted_between` keeps those transacted on or between two dates."""
-    rows = await _unmatched(session, BankName.ABN_AMRO, ABN_PAYMENT_PATTERN)
-    if transacted_between is None:
-        return rows
-    first, last = transacted_between
-    return [row for row in rows if first <= row.transacted_on <= last]
+    where = []
+    if transacted_between is not None:
+        where.append(Transaction.transacted_on.between(*transacted_between))
+    return await _unmatched(session, BankName.ABN_AMRO, ABN_PAYMENT_PATTERN, *where)
 
 
 @dataclass(frozen=True)
