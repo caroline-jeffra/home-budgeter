@@ -22,6 +22,7 @@ from app.ingest import (
     open_text,
 )
 from app.models import Account, BankName, ImportBatch, Transaction
+from app.models import Statement as StoredStatement
 from app.rules import apply_rules
 from app.schemas import ImportResult
 
@@ -85,19 +86,30 @@ async def stored_batch_result(
             f"this file was imported as batch {existing.id} and voided: "
             f"{existing.void_reason}; upload a fresh export",
         )
+    return await already_imported(session, account, existing)
+
+
+async def already_imported(
+    session: AsyncSession, account: Account, batch: ImportBatch
+) -> ImportResult:
+    """The `already_imported` result for a stored batch, with its statement's `volgnummer`."""
+    volgnummer = await session.scalar(
+        select(StoredStatement.volgnummer).where(StoredStatement.import_batch_id == batch.id)
+    )
     return ImportResult(
         account_id=account.id,
-        rows_read=existing.rows_read,
-        inserted=existing.inserted,
-        skipped=existing.skipped,
-        batch_id=existing.id,
+        rows_read=batch.rows_read,
+        inserted=batch.inserted,
+        skipped=batch.skipped,
+        batch_id=batch.id,
         already_imported=True,
         gaps_opened=None,
         gaps_closed=None,
-        cosmetic_matches=existing.cosmetic_matches,
-        real_disagreements=existing.real_disagreements,
+        cosmetic_matches=batch.cosmetic_matches,
+        real_disagreements=batch.real_disagreements,
         disagreements=None,
         categorized=0,
+        volgnummer=volgnummer,
     )
 
 
