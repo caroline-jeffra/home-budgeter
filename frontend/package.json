@@ -11,10 +11,11 @@
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
     "test": "vitest run",
-    "gen:types": "echo 'wired in step 2' && exit 1",
-    "check:types": "echo 'wired in step 2' && exit 1"
+    "gen:types": "openapi-typescript ../openapi.json -o src/api/schema.d.ts",
+    "check:types": "node scripts/check-types.mjs"
   },
   "dependencies": {
+    "openapi-fetch": "0.17.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
@@ -27,7 +28,8 @@
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
     "jsdom": "31.3.0",
-    "typescript": "7.0.2",
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3",
     "vite": "8.4.4",
     "vitest": "5.1.2"
   }
