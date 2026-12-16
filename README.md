@@ -34,11 +34,17 @@ curl -H "Authorization: Bearer $API_TOKEN" http://localhost:8000/v1/import-jobs/
 
 Once the job has `succeeded`, `result` holds exactly the body the import returned before it was queued: the same fields and values. A job that ends `failed` holds an `error` with the `status` the import would have answered and the same `code`, `message` and `details` as the [error body](#the-api-contract), nothing from the file is stored, and the raw bytes are cleared. The same file can be uploaded again and makes a new job.
 
-Some answers come at once from stored data, without a job: a file already imported is `200` with `already_imported: true`, a voided file is `409`, an unknown account is `404`, a bank without a CSV import is `422` (`csv_unsupported_account`), a file over 10 MB is `413` and bytes that decode in neither UTF-8 nor the bank's fallback encoding are `422` (`csv_encoding`). Uploading a file whose job is still `queued` or `running` answers `202` with that same job, and no second job is made.
+### ICS statements
+
+An ICS account takes a statement PDF, not a CSV, on the same endpoint and through the same job queue. A statement stores one import batch, one `statements` row and its transactions, with the card links and category rules applied. The same file, or another file with the same `volgnummer` and the same totals, is a no-op that returns the stored batch (`already_imported: true`); the same `volgnummer` with different totals is `409` `statement_changed`. A statement whose previous balance differs from the stored statement before it, or whose new balance differs from the stored statement after it, is `409` `statement_chain` with the neighbour and the two balances in `details`, and nothing is stored; a missing neighbour skips that check. A PDF that fails a parser check is `422` `statement_format`, and its message names the check and line number, never statement text.
+
+After an ICS statement import, and after an ABN AMRO CSV import, each ICS payment pair is matched as a transfer on its own: an ABN AMRO outflow whose text contains `International Card Services` and an ICS inflow of the statement's payment wording, of exactly opposite amounts, booked at most 5 days apart, both unmatched, and neither with a second candidate. The result reports `transfers_matched` and `unmatched_card_payments`. `GET /v1/budget-periods/{period}/status` reports `provisional`, true until a statement that covers the month is stored, and lists that month's `unmatched_card_payments`.
+
+Some answers come at once from stored data, without a job: a file already imported is `200` with `already_imported: true`, a voided file is `409`, an unknown account is `404`, a file over 10 MB is `413`, bytes that decode in neither UTF-8 nor the bank's fallback encoding are `422` (`csv_encoding`), and a file sent to an ICS account that does not start like a PDF is `422` (`statement_format`). Uploading a file whose job is still `queued` or `running` answers `202` with that same job, and no second job is made.
 
 | Endpoint | Purpose |
 | --- | --- |
-| `POST /v1/accounts/{id}/imports` | Accepts a CSV and queues its import (`202`), or answers from stored data (`200`, `409`) |
+| `POST /v1/accounts/{id}/imports` | Accepts a CSV, or a statement PDF for an ICS account, and queues its import (`202`), or answers from stored data (`200`, `409`) |
 | `GET /v1/import-jobs/{id}` | Reads one job: status, attempts, failures, times, batch, `result` or `error` |
 | `GET /v1/import-jobs` | Lists jobs newest first; filter with `status` and `account_id`, page with `limit` (default 100, at most 1000) and `cursor` |
 
@@ -58,13 +64,15 @@ Neither job endpoint ever returns the file's bytes, and finished jobs are kept a
 | What happens in the worker | Outcome | Error status |
 | --- | --- | --- |
 | The account does not exist | `failed` | `404` |
-| The account's bank has no CSV profile | `failed` | `422` |
 | The bytes decode in neither encoding | `failed`, `csv_encoding` | `422` |
 | The file is already stored as a live batch | `succeeded`, with the `already_imported: true` result for that batch | - |
 | The file is stored as a voided batch | `failed` | `409` |
 | The bank exports no running balance (not built) | `failed`, `csv_unsupported_account` | `422` |
 | A row does not parse, an amount is past the largest the database stores, or its balances do not add up | `failed`, `csv_format` | `422` |
 | The file has no transactions | `failed`, `csv_empty` | `422` |
+| An ICS statement fails a parser check, or holds a value the database cannot store | `failed`, `statement_format` | `422` |
+| A statement's balance does not continue its stored neighbour | `failed`, `statement_chain`, with the neighbour and balances in `details` | `409` |
+| A statement number is stored with different totals | `failed`, `statement_changed` | `409` |
 | Balance conflict with stored rows | `failed`, `balance_conflict`, with the conflict list in `details` | `409` |
 | The account's import lock is busy | requeued in 10 seconds, not counted as a failure | - |
 | Lock timeout or deadlock | counted failure, retried | `409` |
@@ -223,7 +231,7 @@ A month must be created as a period before its status can be read; an unknown mo
 | `PUT /v1/budget-periods/{period}/allocations/{category_id}` | Sets or changes an expense category's allocation |
 | `DELETE /v1/budget-periods/{period}/allocations/{category_id}` | Removes an allocation |
 | `POST /v1/budget-periods/{period}/activate` | Activates a balanced planned month and closes earlier unclosed ones |
-| `GET /v1/budget-periods/{period}/status` | Reports envelopes, income, uncategorized rows and whether the month balances |
+| `GET /v1/budget-periods/{period}/status` | Reports envelopes, income, uncategorized rows, whether the month balances, whether it is `provisional` and its `unmatched_card_payments` |
 
 ## Milestones
 
@@ -243,7 +251,7 @@ Every route is under `/v1`, except `/health`, `/docs` and `/openapi.json` at the
 {"error": {"code": "already_exists", "message": "Category name already exists", "details": [{"loc": ["body", "name"], "msg": "Category name already exists", "type": "already_exists"}]}}
 ```
 
-`details` is always present: a list of `{loc, msg, type}` for `invalid_request`, `invalid_cursor` and `unknown_reference`, an object for `balance_conflict` and `allocation_imbalance`, and `null` for every other code. `already_exists` carries a `ValidationIssue` list when one field is to blame, otherwise null (a repeated transaction row has no single field, so it is null). `ErrorCode` is append-only within `/v1`: a client treats an unknown code as the generic code for its status and never parses `message`.
+`details` is always present: a list of `{loc, msg, type}` for `invalid_request`, `invalid_cursor` and `unknown_reference`, an object for `balance_conflict`, `allocation_imbalance` and `statement_chain`, and `null` for every other code. `already_exists` carries a `ValidationIssue` list when one field is to blame, otherwise null (a repeated transaction row has no single field, so it is null). `ErrorCode` is append-only within `/v1`: a client treats an unknown code as the generic code for its status and never parses `message`.
 
 **Paging.** `GET /v1/transactions`, `/v1/import-jobs` and `/v1/transfer-matches` answer `{"items": [...], "next_cursor": ...}`. Pass `next_cursor` back as `?cursor=` with the same filters until it is `null`. The cursor is opaque; a malformed one, one made for other filters or one from another list is a `422` with `invalid_cursor`. There is no total. A walk reaches every matching row exactly once while the data does not change; a row inserted, or edited across the sort key or a filter, during a walk can be missed or repeated.
 
@@ -262,7 +270,7 @@ Accounts and imports:
 - `accounts` The sources that transactions are imported from, each tied to a bank (`abn_amro` or `ics`). Unique: `name` and `iban`.
 - `import_batches` One uploaded file per row: its raw bytes, hash and counts. Re-uploading the same file returns the original batch; a voided batch stays as the audit record.
 - `import_jobs` One accepted upload per row, waiting for or done with its background import: the raw bytes while it is queued or running, its status, `attempts` and `failures`, when it may next run, and its `result` or `error` as JSON. Finished jobs are kept; the bytes are cleared. At most one job per account and file is queued or running at a time.
-- `statements` One card statement per account and sequence number, with its totals and balances. Schema only for now; statement import is not built yet.
+- `statements` One card statement per account and sequence number, with its totals and balances. Imported from the statement PDF of an ICS account.
 - `idempotency_keys` The saved response for each `Idempotency-Key` sent with a manual transaction.
 
 Transactions:
