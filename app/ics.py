@@ -326,14 +326,20 @@ def _parse(lines: Sequence[str], cursor: _Cursor) -> Statement:
 
 
 def _find_header(text: list[str]) -> tuple[date, int]:
-    """The statement date and volgnummer, from the line after the first label row."""
+    """The statement date and volgnummer, from the line after the first label row.
+
+    The volgnummer restarts at 1 each January and December's is 12, so one outside 1 to 12
+    fails the header check: the statement's place in the sequence depends on it."""
     for index, line in enumerate(text[:-1]):
         if _HEADER_LABEL.search(line) and (found := _HEADER_VALUE.fullmatch(text[index + 1])):
             try:
                 parsed = date(int(found["year"]), _month(found["month"]), int(found["day"]))
             except ValueError:
                 break
-            return parsed, int(found["volgnummer"])
+            volgnummer = int(found["volgnummer"])
+            if not 1 <= volgnummer <= 12:
+                break
+            return parsed, volgnummer
     raise StatementFormatError(Check.HEADER)
 
 

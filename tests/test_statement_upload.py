@@ -100,6 +100,7 @@ async def test_a_chain_break_is_a_409_with_its_details_in_the_jobs_error(
     assert (response.status_code, error_of(response).code) == (409, "statement_chain")
     assert response.json()["error"]["details"] == {
         "neighbour_volgnummer": 4,
+        "neighbour_statement_date": "2026-04-15",
         "expected_balance_cents": before.new_balance_cents,
         "actual_balance_cents": before.new_balance_cents + 1,
     }

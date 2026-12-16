@@ -266,3 +266,26 @@ async def test_a_month_with_no_unmatched_payments_lists_none(
     await make_budget_period(session, period="2026-05")
 
     assert (await _status(client))["unmatched_card_payments"] == []
+
+
+async def test_a_january_statement_continues_the_previous_december(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    account = await _card(session)
+    await _stored(session, account, 12, date(2026, 12, 20))
+    await _stored(session, account, 1, date(2027, 1, 3))
+    await _stored(session, account, 2, date(2027, 2, 3))
+    await make_budget_period(session, period="2026-12")
+
+    assert (await _status(client, "2026-12"))["provisional"] is False
+
+
+async def test_a_january_statement_without_its_december_is_provisional(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    account = await _card(session)
+    await _stored(session, account, 1, date(2027, 1, 3))
+    await _stored(session, account, 2, date(2027, 2, 3))
+    await make_budget_period(session, period="2026-12")
+
+    assert (await _status(client, "2026-12"))["provisional"] is True

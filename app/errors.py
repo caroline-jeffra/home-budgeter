@@ -125,9 +125,11 @@ class AllocationImbalanceDetails(BaseModel):
 
 class StatementChainDetails(BaseModel):
     """Where a statement's balance disagrees with its stored neighbour: the neighbour's
-    `volgnummer`, and the balance the chain expects and the one the statement carries."""
+    `volgnummer` and statement date, and the balance the chain expects and the one the
+    statement carries."""
 
     neighbour_volgnummer: int
+    neighbour_statement_date: date
     expected_balance_cents: int
     actual_balance_cents: int
 

@@ -362,7 +362,8 @@ async def is_provisional(session: AsyncSession, key: str) -> bool:
     Each ICS account with a live statement (one whose batch is not voided) has a covering
     statement: its earliest live statement dated after the month's last day. The account is
     final when that statement is dated at least 7 days after the month's end or the next
-    statement is stored, and the previous statement is stored or this one opened at a balance
+    statement is stored, and the previous statement is stored (by month index, so December
+    and the next January are neighbours) or this one opened at a balance
     of zero, which marks the account's first. An account with no covering statement is not
     final, so every doubt reads as provisional. An account with no live statement is ignored,
     and a month with no such account is never provisional. One query over the ICS accounts."""
@@ -371,7 +372,7 @@ async def is_provisional(session: AsyncSession, key: str) -> bool:
     live = (
         select(
             Statement.account_id,
-            Statement.volgnummer,
+            Statement.month_index,
             Statement.statement_date,
             Statement.previous_balance_cents,
         )
@@ -383,7 +384,7 @@ async def is_provisional(session: AsyncSession, key: str) -> bool:
         select(live)
         .where(live.c.statement_date > last_day)
         .distinct(live.c.account_id)
-        .order_by(live.c.account_id, live.c.statement_date, live.c.volgnummer)
+        .order_by(live.c.account_id, live.c.statement_date, live.c.month_index)
         .cte("covering")
     )
     before, after = aliased(live), aliased(live)
@@ -392,8 +393,8 @@ async def is_provisional(session: AsyncSession, key: str) -> bool:
             select(
                 covering.c.statement_date,
                 covering.c.previous_balance_cents,
-                before.c.volgnummer.is_not(None),
-                after.c.volgnummer.is_not(None),
+                before.c.month_index.is_not(None),
+                after.c.month_index.is_not(None),
             )
             .select_from(Account)
             .outerjoin(covering, covering.c.account_id == Account.id)
@@ -401,14 +402,14 @@ async def is_provisional(session: AsyncSession, key: str) -> bool:
                 before,
                 and_(
                     before.c.account_id == Account.id,
-                    before.c.volgnummer == covering.c.volgnummer - 1,
+                    before.c.month_index == covering.c.month_index - 1,
                 ),
             )
             .outerjoin(
                 after,
                 and_(
                     after.c.account_id == Account.id,
-                    after.c.volgnummer == covering.c.volgnummer + 1,
+                    after.c.month_index == covering.c.month_index + 1,
                 ),
             )
             .where(

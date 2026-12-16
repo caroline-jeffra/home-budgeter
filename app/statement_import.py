@@ -24,7 +24,7 @@ from app.importer import (
     stored_batch_result,
 )
 from app.ingest import NORMALIZER_VERSION, import_parsed
-from app.models import Account, BankName, ImportBatch, Transaction
+from app.models import Account, BankName, ImportBatch, Transaction, month_index
 from app.models import Statement as StoredStatement
 from app.rules import apply_rules
 from app.schemas import ImportResult
@@ -58,15 +58,15 @@ def _stored_totals(stored: StoredStatement) -> tuple[int, int, int, int]:
 
 
 async def _live_neighbour(
-    session: AsyncSession, account_id: int, volgnummer: int
+    session: AsyncSession, account_id: int, index: int
 ) -> StoredStatement | None:
-    """The stored statement with this number whose batch is not voided, if any."""
+    """The stored statement at this month index whose batch is not voided, if any."""
     found: StoredStatement | None = await session.scalar(
         select(StoredStatement)
         .join(ImportBatch, ImportBatch.id == StoredStatement.import_batch_id)
         .where(
             StoredStatement.account_id == account_id,
-            StoredStatement.volgnummer == volgnummer,
+            StoredStatement.month_index == index,
             ImportBatch.voided_at.is_(None),
         )
     )
@@ -83,6 +83,7 @@ def _chain_break(
         "Nothing was imported.",
         details=StatementChainDetails(
             neighbour_volgnummer=neighbour.volgnummer,
+            neighbour_statement_date=neighbour.statement_date,
             expected_balance_cents=expected_cents,
             actual_balance_cents=actual_cents,
         ),
@@ -92,12 +93,14 @@ def _chain_break(
 async def _check_chain(session: AsyncSession, account_id: int, statement: Statement) -> None:
     """Rejects a statement whose balances disagree with its stored neighbours.
 
-    Only `volgnummer - 1` and `volgnummer + 1` are compared, and a missing one skips its check:
-    statements may arrive in any order and with gaps."""
-    before = await _live_neighbour(session, account_id, statement.volgnummer - 1)
+    Only the statements one place before and after are compared, by month index, so December
+    and the next January are neighbours; a missing one skips its check: statements may arrive
+    in any order and with gaps."""
+    index = month_index(statement.statement_date, statement.volgnummer)
+    before = await _live_neighbour(session, account_id, index - 1)
     if before is not None and before.new_balance_cents != statement.previous_balance_cents:
         raise _chain_break(before, before.new_balance_cents, statement.previous_balance_cents)
-    after = await _live_neighbour(session, account_id, statement.volgnummer + 1)
+    after = await _live_neighbour(session, account_id, index + 1)
     if after is not None and after.previous_balance_cents != statement.new_balance_cents:
         raise _chain_break(after, after.previous_balance_cents, statement.new_balance_cents)
 
@@ -109,7 +112,7 @@ async def import_statement(
 
     Never commits or rolls back: the caller commits on a result, and rolls back on a rejection
     or any other exception. A statement already stored, as the same file or as the same
-    `volgnummer` with the same totals, returns its original batch."""
+    year and `volgnummer` with the same totals, returns its original batch."""
     account = await session.get(Account, account_id)
     if account is None:
         raise ImportRejected(
@@ -146,7 +149,8 @@ async def import_statement(
         .join(ImportBatch, ImportBatch.id == StoredStatement.import_batch_id)
         .where(
             StoredStatement.account_id == account.id,
-            StoredStatement.volgnummer == statement.volgnummer,
+            StoredStatement.month_index
+            == month_index(statement.statement_date, statement.volgnummer),
         )
     )
     if (found := existing.first()) is not None:
@@ -161,7 +165,8 @@ async def import_statement(
             raise ImportRejected(
                 HTTPStatus.CONFLICT,
                 ErrorCode.STATEMENT_CHANGED,
-                "A statement with this number is already stored with different totals. "
+                "A statement with this year and number is already stored with different "
+                "totals. "
                 "Nothing was imported.",
             )
 

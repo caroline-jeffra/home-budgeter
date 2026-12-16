@@ -97,6 +97,17 @@ def test_an_impossible_statement_date_is_a_header_failure() -> None:
     assert raised.value.check is Check.HEADER
 
 
+@pytest.mark.parametrize("volgnummer", [0, 13])
+def test_a_volgnummer_outside_1_to_12_is_a_header_failure(volgnummer: int) -> None:
+    lines = [
+        "Datum Klant-nummer Volgnummer Pagina",
+        f"15 maart 2027 12345678901 {volgnummer} 1 van 1",
+    ]
+    with pytest.raises(StatementFormatError) as raised:
+        parse_statement(lines)
+    assert raised.value.check is Check.HEADER
+
+
 def test_only_a_format_error_leaves_parse_statement() -> None:
     for junk in ([], [""], ["Datum Volgnummer"], ["x" * 10] * 3, ["​"]):
         with pytest.raises(StatementFormatError):

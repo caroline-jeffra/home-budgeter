@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    Computed,
     DateTime,
     Enum,
     ForeignKey,
@@ -290,20 +291,32 @@ class ImportJob(Base):
     error: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
 
 
+MONTH_INDEX_SQL = "CAST(EXTRACT(YEAR FROM statement_date) AS integer) * 12 + volgnummer - 1"
+
+
+def month_index(statement_date: date, volgnummer: int) -> int:
+    """A statement's place in the account's sequence: `MONTH_INDEX_SQL` in Python.
+
+    The volgnummer restarts at 1 each January and December's is 12, so the year and the number
+    together place a statement, and neighbours differ by one across a new year too."""
+    return statement_date.year * 12 + volgnummer - 1
+
+
 class Statement(Base):
-    """One card statement, imported once per account by its sequence number.
+    """One card statement, imported once per account by its year and sequence number.
 
     Amounts are stored as printed: totals are unsigned, balances are signed
     with a negative amount owed."""
 
     __tablename__ = "statements"
-    __table_args__ = (UniqueConstraint("account_id", "volgnummer"),)
+    __table_args__ = (UniqueConstraint("account_id", "month_index"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
     import_batch_id: Mapped[int] = mapped_column(ForeignKey("import_batches.id"))
     volgnummer: Mapped[int]
     statement_date: Mapped[date]
+    month_index: Mapped[int] = mapped_column(Computed(MONTH_INDEX_SQL, persisted=True))
     previous_balance_cents: Mapped[int] = mapped_column(BigInteger)
     payments_total_cents: Mapped[int] = mapped_column(BigInteger)
     spending_total_cents: Mapped[int] = mapped_column(BigInteger)

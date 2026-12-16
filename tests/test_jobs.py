@@ -325,7 +325,10 @@ async def test_a_permanent_failure_counts_nothing_and_clears_the_bytes(
 async def test_a_failure_with_typed_details_stores_them(session: AsyncSession) -> None:
     job = await make_import_job(session)
     chain = StatementChainDetails(
-        neighbour_volgnummer=6, expected_balance_cents=-1000, actual_balance_cents=-2000
+        neighbour_volgnummer=6,
+        neighbour_statement_date=date(2026, 6, 15),
+        expected_balance_cents=-1000,
+        actual_balance_cents=-2000,
     )
 
     assert await fail_job(

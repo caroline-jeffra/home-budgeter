@@ -3,6 +3,7 @@
 import hashlib
 import threading
 from dataclasses import replace
+from datetime import date
 
 import pytest
 from sqlalchemy import func, select
@@ -195,6 +196,7 @@ async def test_a_previous_balance_that_differs_from_the_stored_one_before_is_rej
     assert isinstance(error.details, StatementChainDetails)
     assert error.details.model_dump() == {
         "neighbour_volgnummer": 4,
+        "neighbour_statement_date": date(2026, 4, 15),
         "expected_balance_cents": before.new_balance_cents,
         "actual_balance_cents": before.new_balance_cents + 1,
     }
@@ -218,6 +220,7 @@ async def test_a_new_balance_that_differs_from_the_stored_one_after_is_rejected(
     assert isinstance(error.details, StatementChainDetails)
     assert error.details.model_dump() == {
         "neighbour_volgnummer": 6,
+        "neighbour_statement_date": date(2026, 6, 15),
         "expected_balance_cents": -50_000,
         "actual_balance_cents": wrong.new_balance_cents,
     }
@@ -254,6 +257,58 @@ async def test_statements_arriving_out_of_order_are_accepted_when_they_chain(
     await _import(session, account_id, pdf_for(six))
 
     result = await _import(session, account_id, pdf_for(five))
+
+    assert result.already_imported is False
+
+
+async def test_the_same_volgnummer_in_a_new_year_is_a_new_statement(
+    session: AsyncSession,
+) -> None:
+    account_id = await _ics(session)
+    await _import(session, account_id, pdf_for(model_of(3, seed=2, year=2026)))
+
+    result = await _import(session, account_id, pdf_for(model_of(3, seed=3, year=2027)))
+
+    assert result.already_imported is False
+    assert (await _counts(session, account_id))[1] == 2
+
+
+async def test_december_and_the_next_january_chain(session: AsyncSession) -> None:
+    account_id = await _ics(session)
+    december = model_of(12, -2_000, seed=2, year=2026)
+    await _import(session, account_id, pdf_for(december))
+
+    result = await _import(
+        session, account_id, pdf_for(model_of(1, december.new_balance_cents, seed=3, year=2027))
+    )
+
+    assert result.already_imported is False
+
+
+async def test_a_january_that_does_not_continue_december_is_rejected(
+    session: AsyncSession,
+) -> None:
+    account_id = await _ics(session)
+    december = model_of(12, -2_000, seed=2, year=2026)
+    await _import(session, account_id, pdf_for(december))
+    await session.commit()
+    january = model_of(1, december.new_balance_cents + 1, seed=3, year=2027)
+
+    error = await _rejected(session, account_id, pdf_for(january))
+
+    assert (error.status, error.code) == (409, "statement_chain")
+    assert isinstance(error.details, StatementChainDetails)
+    assert error.details.neighbour_volgnummer == 12
+    assert error.details.neighbour_statement_date == date(2026, 12, 15)
+
+
+async def test_a_january_is_not_chained_to_the_same_years_february(
+    session: AsyncSession,
+) -> None:
+    account_id = await _ics(session)
+    await _import(session, account_id, pdf_for(model_of(2, -50_000, seed=2, year=2026)))
+
+    result = await _import(session, account_id, pdf_for(model_of(1, -1_000, seed=3, year=2027)))
 
     assert result.already_imported is False
 

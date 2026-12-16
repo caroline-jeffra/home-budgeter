@@ -1574,7 +1574,7 @@
         "type": "object"
       },
       "StatementChainDetails": {
-        "description": "Where a statement's balance disagrees with its stored neighbour: the neighbour's\n`volgnummer`, and the balance the chain expects and the one the statement carries.",
+        "description": "Where a statement's balance disagrees with its stored neighbour: the neighbour's\n`volgnummer` and statement date, and the balance the chain expects and the one the\nstatement carries.",
         "properties": {
           "actual_balance_cents": {
             "title": "Actual Balance Cents",
@@ -1584,6 +1584,11 @@
             "title": "Expected Balance Cents",
             "type": "integer"
           },
+          "neighbour_statement_date": {
+            "format": "date",
+            "title": "Neighbour Statement Date",
+            "type": "string"
+          },
           "neighbour_volgnummer": {
             "title": "Neighbour Volgnummer",
             "type": "integer"
@@ -1591,6 +1596,7 @@
         },
         "required": [
           "neighbour_volgnummer",
+          "neighbour_statement_date",
           "expected_balance_cents",
           "actual_balance_cents"
         ],

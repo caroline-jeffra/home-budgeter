@@ -339,6 +339,7 @@ async def test_a_failed_job_shows_a_statement_chain_as_its_details(
         "message": "The statement does not continue its neighbour.",
         "details": {
             "neighbour_volgnummer": 6,
+            "neighbour_statement_date": "2026-06-15",
             "expected_balance_cents": -1000,
             "actual_balance_cents": -2000,
         },
