@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import LOCK_CONFLICT_DETAIL, RETRYABLE_LOCK_ERRORS
 from app.errors import INTERNAL_MESSAGE, ErrorCode, log_unexpected
-from app.importer import AccountBusy, ImportRejected, import_csv
+from app.importer import AccountBusy, ImportRejected
 from app.jobs import (
     ClaimedJob,
     claim_job,
@@ -19,8 +19,9 @@ from app.jobs import (
     requeue_busy,
     succeed_job,
 )
-from app.models import ImportJob, ImportJobStatus
+from app.models import Account, BankName, ImportJob, ImportJobStatus
 from app.schemas import ImportResult
+from app.statement_import import import_upload
 
 STATEMENT_TIMEOUT = "57014"
 STATEMENT_TIMEOUT_DETAIL = "The database cancelled a statement that ran too long."
@@ -60,7 +61,7 @@ def describe(exc: Exception) -> tuple[int, ErrorCode, str]:
 
 
 async def run_claimed(
-    session: AsyncSession, claimed: ClaimedJob, *, importer: Importer = import_csv
+    session: AsyncSession, claimed: ClaimedJob, *, importer: Importer = import_upload
 ) -> RunOutcome:
     """Imports a claimed job's file and records the outcome; the session is left idle.
 
@@ -83,7 +84,10 @@ async def run_claimed(
         await session.rollback()
         return RunOutcome.LOST
 
+    bank: BankName | None = None
     try:
+        # Read before the import, inside this `try`, so the failure path below needs no query.
+        bank = await session.scalar(select(Account.bank_name).where(Account.id == row.account_id))
         result = await importer(session, row.account_id, row.raw_bytes, row.filename)
         if not await succeed_job(session, claimed, result):
             await session.rollback()
@@ -97,18 +101,19 @@ async def run_claimed(
         await session.rollback()
         status = int(exc.status)
         if exc.transient:
-            retried = await fail_counted(session, claimed, status, exc.code, exc.detail)
+            retried = await fail_counted(
+                session, claimed, status, exc.code, exc.detail, exc.details
+            )
             outcome = _after_counted(retried)
         else:
-            failed = await fail_job(session, claimed, status, exc.code, exc.detail)
+            failed = await fail_job(session, claimed, status, exc.code, exc.detail, exc.details)
             outcome = RunOutcome.FAILED if failed else RunOutcome.LOST
     except DataError as exc:
         # The database refused a value in the file itself; another attempt cannot help.
         await session.rollback()
         log_unexpected(logger, "import job hit a value the database refused", exc)
-        failed = await fail_job(
-            session, claimed, 422, ErrorCode.CSV_FORMAT, UNSTORABLE_VALUE_DETAIL
-        )
+        code = ErrorCode.STATEMENT_FORMAT if bank == BankName.ICS else ErrorCode.CSV_FORMAT
+        failed = await fail_job(session, claimed, 422, code, UNSTORABLE_VALUE_DETAIL)
         outcome = RunOutcome.FAILED if failed else RunOutcome.LOST
     except Exception as exc:
         await session.rollback()
@@ -126,7 +131,7 @@ def _after_counted(status: ImportJobStatus | None) -> RunOutcome:
 
 
 async def run_next(
-    session: AsyncSession, only: int | None = None, *, importer: Importer = import_csv
+    session: AsyncSession, only: int | None = None, *, importer: Importer = import_upload
 ) -> RunOutcome | None:
     """Claims the next claimable job (or only job `only`), commits the claim and runs it.
 

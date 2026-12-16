@@ -366,7 +366,7 @@
         "type": "object"
       },
       "BudgetStatus": {
-        "description": "How a month stands, computed from its transactions by transaction date.",
+        "description": "How a month stands, computed from its transactions by transaction date.\n\n`provisional` is true while a card statement that covers the month's spending may still be\nmissing: for an ICS account with a statement, the month is provisional until the first\nstatement dated after it is stored, is either at least 7 days after the month's end or\nfollowed by the next statement, and follows a stored statement or is the account's first.\nA month with no such account is never provisional. `unmatched_card_payments` lists the\nmonth's ABN AMRO payments to ICS, by transaction date, that are on no transfer match.",
         "properties": {
           "allocated_total_cents": {
             "title": "Allocated Total Cents",
@@ -394,11 +394,22 @@
             "title": "Period",
             "type": "string"
           },
+          "provisional": {
+            "title": "Provisional",
+            "type": "boolean"
+          },
           "state": {
             "$ref": "#/components/schemas/PeriodState"
           },
           "uncategorized": {
             "$ref": "#/components/schemas/UncategorizedStatus"
+          },
+          "unmatched_card_payments": {
+            "items": {
+              "$ref": "#/components/schemas/UnmatchedCardPayment"
+            },
+            "title": "Unmatched Card Payments",
+            "type": "array"
           }
         },
         "required": [
@@ -409,7 +420,9 @@
           "uncategorized",
           "excluded_transfer_rows",
           "allocated_total_cents",
-          "balanced"
+          "balanced",
+          "provisional",
+          "unmatched_card_payments"
         ],
         "title": "BudgetStatus",
         "type": "object"
@@ -925,7 +938,7 @@
         "type": "object"
       },
       "ErrorBody": {
-        "description": "The error: a code to branch on, a message for a person, and typed details.\n\n`details` is always present. By `code`: `invalid_request`, `invalid_cursor` and\n`unknown_reference` carry a list of `ValidationIssue`; `balance_conflict` carries\n`BalanceConflictDetails`; `allocation_imbalance` carries `AllocationImbalanceDetails`;\n`already_exists` carries a `ValidationIssue` list when one field is to blame, otherwise null;\nevery other code carries null.\n\nThe codes: `bad_request`, `unauthorized`, `not_found`, `route_not_found`,\n`method_not_allowed`, `conflict`, `payload_too_large`, `invalid_request`, `internal`,\n`invalid_cursor`, `locked`, `already_exists`, `unknown_reference`, `balance_conflict`,\n`file_voided`, `import_busy`, `import_changed`, `category_in_use`, `period_closed`,\n`period_not_planned`, `period_out_of_order`, `split_remainder_protected`, `csv_format`,\n`csv_encoding`, `csv_empty`, `csv_unsupported_account`, `idempotency_key_reused`,\n`allocation_imbalance`, `category_inactive`, `transaction_split` and `transfer_matched`.",
+        "description": "The error: a code to branch on, a message for a person, and typed details.\n\n`details` is always present. By `code`: `invalid_request`, `invalid_cursor` and\n`unknown_reference` carry a list of `ValidationIssue`; `balance_conflict` carries\n`BalanceConflictDetails`; `allocation_imbalance` carries `AllocationImbalanceDetails`;\n`already_exists` carries a `ValidationIssue` list when one field is to blame, otherwise null;\n`statement_chain` carries `StatementChainDetails`; every other code carries null.\n\nThe codes: `bad_request`, `unauthorized`, `not_found`, `route_not_found`,\n`method_not_allowed`, `conflict`, `payload_too_large`, `invalid_request`, `internal`,\n`invalid_cursor`, `locked`, `already_exists`, `unknown_reference`, `balance_conflict`,\n`file_voided`, `import_busy`, `import_changed`, `category_in_use`, `period_closed`,\n`period_not_planned`, `period_out_of_order`, `split_remainder_protected`, `csv_format`,\n`csv_encoding`, `csv_empty`, `csv_unsupported_account`, `idempotency_key_reused`,\n`allocation_imbalance`, `category_inactive`, `transaction_split`, `transfer_matched`,\n`statement_format`, `statement_chain` and `statement_changed`.",
         "properties": {
           "code": {
             "$ref": "#/components/schemas/ErrorCode"
@@ -943,6 +956,9 @@
               },
               {
                 "$ref": "#/components/schemas/AllocationImbalanceDetails"
+              },
+              {
+                "$ref": "#/components/schemas/StatementChainDetails"
               },
               {
                 "type": "null"
@@ -996,7 +1012,10 @@
           "allocation_imbalance",
           "category_inactive",
           "transaction_split",
-          "transfer_matched"
+          "transfer_matched",
+          "statement_format",
+          "statement_chain",
+          "statement_changed"
         ],
         "title": "ErrorCode",
         "type": "string"
@@ -1067,6 +1086,9 @@
               },
               {
                 "$ref": "#/components/schemas/AllocationImbalanceDetails"
+              },
+              {
+                "$ref": "#/components/schemas/StatementChainDetails"
               },
               {
                 "type": "null"
@@ -1246,7 +1268,7 @@
         "type": "string"
       },
       "ImportResult": {
-        "description": "The outcome of a CSV import.",
+        "description": "The outcome of a CSV or statement import.\n\n`volgnummer` is the statement's sequence number, null for a CSV. `transfers_matched` counts\nthe ICS payments this import matched as transfers, and `unmatched_card_payment_count` the\nABN AMRO payments to ICS still unmatched after it, counted now even on an\n`already_imported` result. For a statement, `gaps_opened` and `gaps_closed` are null and\n`disagreements` is empty: its rows carry no running balance.",
         "properties": {
           "account_id": {
             "maximum": 2147483647.0,
@@ -1327,6 +1349,27 @@
           "skipped": {
             "title": "Skipped",
             "type": "integer"
+          },
+          "transfers_matched": {
+            "default": 0,
+            "title": "Transfers Matched",
+            "type": "integer"
+          },
+          "unmatched_card_payment_count": {
+            "default": 0,
+            "title": "Unmatched Card Payment Count",
+            "type": "integer"
+          },
+          "volgnummer": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volgnummer"
           }
         },
         "required": [
@@ -1528,6 +1571,36 @@
           }
         },
         "title": "SplitUpdate",
+        "type": "object"
+      },
+      "StatementChainDetails": {
+        "description": "Where a statement's balance disagrees with its stored neighbour: the neighbour's\n`volgnummer` and statement date, and the balance the chain expects and the one the\nstatement carries.",
+        "properties": {
+          "actual_balance_cents": {
+            "title": "Actual Balance Cents",
+            "type": "integer"
+          },
+          "expected_balance_cents": {
+            "title": "Expected Balance Cents",
+            "type": "integer"
+          },
+          "neighbour_statement_date": {
+            "format": "date",
+            "title": "Neighbour Statement Date",
+            "type": "string"
+          },
+          "neighbour_volgnummer": {
+            "title": "Neighbour Volgnummer",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "neighbour_volgnummer",
+          "neighbour_statement_date",
+          "expected_balance_cents",
+          "actual_balance_cents"
+        ],
+        "title": "StatementChainDetails",
         "type": "object"
       },
       "TransactionCategorize": {
@@ -2049,6 +2122,40 @@
         "title": "UncategorizedStatus",
         "type": "object"
       },
+      "UnmatchedCardPayment": {
+        "description": "An ABN AMRO payment to ICS that is on no transfer match.",
+        "properties": {
+          "account_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Account Id",
+            "type": "integer"
+          },
+          "amount_cents": {
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "booked_on": {
+            "format": "date",
+            "title": "Booked On",
+            "type": "string"
+          },
+          "transaction_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Transaction Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "transaction_id",
+          "account_id",
+          "booked_on",
+          "amount_cents"
+        ],
+        "title": "UnmatchedCardPayment",
+        "type": "object"
+      },
       "ValidationIssue": {
         "description": "One field at fault: where it is (`body`, `query`, `path` or `header` first), and why.",
         "properties": {
@@ -2391,7 +2498,7 @@
     },
     "/v1/accounts/{account_id}/imports": {
       "post": {
-        "description": "Accepts a bank CSV for one account and queues its import in the background.\n\nA new file is answered 202 with the import job and a `Location` to poll; the same file\nalready queued or running returns that job. A file already imported is answered 200\nwith its stored batch at once, and a voided file is a 409.",
+        "description": "Accepts a bank CSV, or for an ICS account a statement PDF, and queues its import.\n\nA new file is answered 202 with the import job and a `Location` to poll; the same file\nalready queued or running returns that job. A file already imported is answered 200\nwith its stored batch at once, and a voided file is a 409. A file sent to an ICS account that\nis not a PDF is a 422 `statement_format`; a PDF that fails a parser check is that 422 in the\njob's error.",
         "operationId": "import_transactions",
         "parameters": [
           {

@@ -7,8 +7,8 @@ from httpx import AsyncClient, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.importer import import_csv
 from app.runner import Importer, run_next
+from app.statement_import import import_upload
 
 AUTH = {"Authorization": f"Bearer {settings.api_token}"}
 
@@ -31,7 +31,7 @@ async def upload_and_run(
     account_id: int,
     files: dict[str, Any],
     *,
-    importer: Importer = import_csv,
+    importer: Importer = import_upload,
 ) -> Response:
     """Uploads a file and, when it is queued, runs that job by id and reads it back.
 

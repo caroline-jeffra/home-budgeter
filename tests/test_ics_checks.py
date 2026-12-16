@@ -4,6 +4,7 @@ from collections.abc import Callable, Sequence
 
 import pytest
 
+import app.ics
 from app.ics import Check, StatementFormatError, extract_lines, parse_statement
 from app.ics_synth import (
     MUTATORS,
@@ -74,6 +75,37 @@ def test_a_corrupt_pdf_is_unreadable() -> None:
             extract_lines(corrupt)
         assert raised.value.check is Check.UNREADABLE
         assert raised.value.line_no is None
+
+
+def test_anything_pdfium_raises_is_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
+    def hostile(pdf: bytes) -> list[str]:
+        raise RuntimeError("not a PdfiumError")
+
+    monkeypatch.setattr(app.ics, "_extract_lines", hostile)
+    with pytest.raises(StatementFormatError) as raised:
+        extract_lines(b"%PDF-1.7")
+    assert (raised.value.check, raised.value.__context__) == (Check.UNREADABLE, None)
+
+
+def test_an_impossible_statement_date_is_a_header_failure() -> None:
+    lines = [
+        "Datum Klant-nummer Volgnummer Pagina",
+        "31 februari 2027 12345678901 1 1 van 1",
+    ]
+    with pytest.raises(StatementFormatError) as raised:
+        parse_statement(lines)
+    assert raised.value.check is Check.HEADER
+
+
+@pytest.mark.parametrize("volgnummer", [0, 13])
+def test_a_volgnummer_outside_1_to_12_is_a_header_failure(volgnummer: int) -> None:
+    lines = [
+        "Datum Klant-nummer Volgnummer Pagina",
+        f"15 maart 2027 12345678901 {volgnummer} 1 van 1",
+    ]
+    with pytest.raises(StatementFormatError) as raised:
+        parse_statement(lines)
+    assert raised.value.check is Check.HEADER
 
 
 def test_only_a_format_error_leaves_parse_statement() -> None:

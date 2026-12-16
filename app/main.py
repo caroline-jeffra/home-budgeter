@@ -39,7 +39,7 @@ from app.budget import (
 )
 from app.categories import read_for_use, require_active
 from app.continuity import chain_breaks
-from app.db import get_session
+from app.db import UNIQUE_VIOLATION, get_session
 from app.errors import (
     COMPATIBILITY_RULE,
     ApiError,
@@ -57,12 +57,11 @@ from app.errors import (
 )
 from app.idempotency import KeyReusedError, claim, record, request_hash
 from app.importer import ImportRejected, check_upload
-from app.ingest import NORMALIZER_VERSION, PROFILES, normalize_text
+from app.ingest import NORMALIZER_VERSION, normalize_text
 from app.jobs import enqueue_import
 from app.matches import create_match, delete_match, read_match
 from app.models import (
     Account,
-    BankName,
     BudgetAllocation,
     BudgetPeriod,
     Card,
@@ -188,7 +187,6 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 # SQLSTATEs `create_transaction` answers for; anything else is not the caller's doing.
 FOREIGN_KEY_VIOLATION = "23503"
-UNIQUE_VIOLATION = "23505"
 
 
 @app.get("/health")
@@ -259,7 +257,7 @@ IMPORT_ACCEPTED = {
 
 def _rejected(exc: ImportRejected) -> ApiError:
     """The HTTP error for a rejection, as the job would store it."""
-    details = None
+    details = exc.details
     message = str(exc)
     if not isinstance(exc.detail, str):
         details = BalanceConflictDetails(conflicts=exc.detail.conflicts)
@@ -282,22 +280,16 @@ async def import_transactions(
     session: Session,
     file: Annotated[UploadFile, File()],
 ) -> ImportResult | JSONResponse:
-    """Accepts a bank CSV for one account and queues its import in the background.
+    """Accepts a bank CSV, or for an ICS account a statement PDF, and queues its import.
 
     A new file is answered 202 with the import job and a `Location` to poll; the same file
     already queued or running returns that job. A file already imported is answered 200
-    with its stored batch at once, and a voided file is a 409."""
+    with its stored batch at once, and a voided file is a 409. A file sent to an ICS account that
+    is not a PDF is a 422 `statement_format`; a PDF that fails a parser check is that 422 in the
+    job's error."""
     account = await session.get(Account, account_id)
     if account is None:
         raise not_found(f"No account with id {account_id}")
-
-    bank = BankName(account.bank_name)
-    if bank not in PROFILES:
-        raise ApiError(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            ErrorCode.CSV_UNSUPPORTED_ACCOUNT,
-            f"{bank.value} accounts have no CSV import; they import from statements",
-        )
 
     raw = await _read_bounded(file)
     filename = file.filename or ""

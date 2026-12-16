@@ -13,7 +13,7 @@ from sqlalchemy import Float, Text, case, cast, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.errors import BalanceConflict, BalanceConflictDetails, ErrorCode
+from app.errors import BalanceConflict, BalanceConflictDetails, ErrorCode, ErrorDetails
 from app.models import ImportJob, ImportJobStatus
 from app.schemas import ImportJobError, ImportResult
 
@@ -90,10 +90,14 @@ class ClaimedJob:
     attempt: int
 
 
-def error_json(status: int, code: ErrorCode, detail: str | BalanceConflict) -> dict[str, Any]:
-    """The JSON form stored in `import_jobs.error`: the error body the import would answer."""
+def error_json(
+    status: int, code: ErrorCode, detail: str | BalanceConflict, details: ErrorDetails = None
+) -> dict[str, Any]:
+    """The JSON form stored in `import_jobs.error`: the error body the import would answer.
+
+    A balance conflict supplies its own details; for a text detail they are `details`."""
     if isinstance(detail, str):
-        message, details = detail, None
+        message = detail
     else:
         message, details = detail.message, BalanceConflictDetails(conflicts=detail.conflicts)
     return ImportJobError(status=status, code=code, message=message, details=details).model_dump(
@@ -225,6 +229,7 @@ async def fail_job(
     status: int,
     code: ErrorCode,
     detail: str | BalanceConflict,
+    details: ErrorDetails = None,
 ) -> bool:
     """Marks the job failed for good with its error and clears its bytes; no failure is counted.
 
@@ -234,7 +239,7 @@ async def fail_job(
         .where(*_fenced(claimed))
         .values(
             status=ImportJobStatus.FAILED,
-            error=error_json(status, code, detail),
+            error=error_json(status, code, detail, details),
             raw_bytes=None,
             finished_at=func.clock_timestamp(),
         )
@@ -249,6 +254,7 @@ async def fail_counted(
     status: int,
     code: ErrorCode,
     detail: str | BalanceConflict,
+    details: ErrorDetails = None,
 ) -> ImportJobStatus | None:
     """Counts a failure: requeues the job 10 s out, then 60 s out, and fails it on the third.
 
@@ -262,7 +268,7 @@ async def fail_counted(
         .values(
             status=case((final, ImportJobStatus.FAILED.value), else_=ImportJobStatus.QUEUED.value),
             failures=ImportJob.failures + 1,
-            error=error_json(status, code, detail),
+            error=error_json(status, code, detail, details),
             run_after=func.clock_timestamp()
             + func.make_interval(0, 0, 0, 0, 0, 0, cast(delay, Float)),
             raw_bytes=case((final, None), else_=ImportJob.raw_bytes),

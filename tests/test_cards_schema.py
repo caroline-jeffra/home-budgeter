@@ -105,10 +105,10 @@ async def test_an_ics_account_can_be_created(client: AsyncClient) -> None:
     assert created.json()["bank_name"] == "ics"
 
 
-async def test_csv_import_into_an_ics_account_is_422(
+async def test_a_file_that_is_not_a_pdf_sent_to_an_ics_account_is_422(
     client: AsyncClient, session: AsyncSession
 ) -> None:
-    """ICS has no CSV export, so the CSV endpoint refuses before reading the file."""
+    """An ICS account imports statement PDFs, so a CSV is refused before a job is made."""
     account = await make_account(session, bank_name=BankName.ICS)
 
     response = await client.post(
@@ -117,5 +117,5 @@ async def test_csv_import_into_an_ics_account_is_422(
         headers=AUTH,
     )
 
-    assert (response.status_code, error_of(response).code) == (422, "csv_unsupported_account")
-    assert "statements" in error_of(response).message
+    assert (response.status_code, error_of(response).code) == (422, "statement_format")
+    assert "PDF" in error_of(response).message

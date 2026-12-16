@@ -1,6 +1,7 @@
 """The CSV import itself, free of HTTP: one function, one transaction, the caller commits it."""
 
 import hashlib
+import logging
 from collections.abc import Awaitable, Callable
 from http import HTTPStatus
 from typing import TextIO
@@ -9,8 +10,17 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.card_payments import match_card_payments, unmatched_card_payments
 from app.continuity import chain_breaks, classify, overlap_window
-from app.errors import BalanceConflict, BalanceConflictItem, ErrorCode
+from app.db import UNIQUE_VIOLATION, sqlstate
+from app.errors import (
+    INTERNAL_MESSAGE,
+    BalanceConflict,
+    BalanceConflictItem,
+    ErrorCode,
+    ErrorDetails,
+    log_unexpected,
+)
 from app.ingest import (
     NORMALIZER_VERSION,
     PROFILES,
@@ -20,17 +30,21 @@ from app.ingest import (
     import_rows,
     open_text,
 )
-from app.models import Account, BankName, ImportBatch
+from app.models import Account, BankName, ImportBatch, Transaction
+from app.models import Statement as StoredStatement
 from app.rules import apply_rules
 from app.schemas import ImportResult
+
+logger = logging.getLogger(__name__)
 
 
 class ImportRejected(Exception):
     """An import that cannot succeed as asked: an HTTP-shaped status, a detail, and a retry hint.
 
-    `detail` is text, or the balance conflict list. `transient` marks a failure another
-    attempt may get past (a collision with a concurrent write), as opposed to a verdict
-    on the file itself."""
+    `detail` is text, or the balance conflict list. `details` is the typed `details` of the
+    error body for a text detail that needs one, such as a statement's chain; a balance
+    conflict carries its own. `transient` marks a failure another attempt may get past (a
+    collision with a concurrent write), as opposed to a verdict on the file itself."""
 
     def __init__(
         self,
@@ -38,6 +52,7 @@ class ImportRejected(Exception):
         code: ErrorCode,
         detail: str | BalanceConflict,
         *,
+        details: ErrorDetails = None,
         transient: bool = False,
     ) -> None:
         """Keeps the status, the code, the detail and whether a retry may help."""
@@ -45,6 +60,7 @@ class ImportRejected(Exception):
         self.status = status
         self.code = code
         self.detail = detail
+        self.details = details
         self.transient = transient
 
 
@@ -81,19 +97,34 @@ async def stored_batch_result(
             f"this file was imported as batch {existing.id} and voided: "
             f"{existing.void_reason}; upload a fresh export",
         )
+    return await already_imported(session, account, existing)
+
+
+async def already_imported(
+    session: AsyncSession, account: Account, batch: ImportBatch
+) -> ImportResult:
+    """The `already_imported` result for a stored batch, with its statement's `volgnummer`.
+
+    Nothing is matched again, so `transfers_matched` is 0, but the unmatched card payments are
+    counted now: a re-upload still shows a missing statement."""
+    volgnummer = await session.scalar(
+        select(StoredStatement.volgnummer).where(StoredStatement.import_batch_id == batch.id)
+    )
     return ImportResult(
         account_id=account.id,
-        rows_read=existing.rows_read,
-        inserted=existing.inserted,
-        skipped=existing.skipped,
-        batch_id=existing.id,
+        rows_read=batch.rows_read,
+        inserted=batch.inserted,
+        skipped=batch.skipped,
+        batch_id=batch.id,
         already_imported=True,
         gaps_opened=None,
         gaps_closed=None,
-        cosmetic_matches=existing.cosmetic_matches,
-        real_disagreements=existing.real_disagreements,
+        cosmetic_matches=batch.cosmetic_matches,
+        real_disagreements=batch.real_disagreements,
         disagreements=None,
         categorized=0,
+        volgnummer=volgnummer,
+        unmatched_card_payment_count=len(await unmatched_card_payments(session)),
     )
 
 
@@ -110,16 +141,40 @@ def decode_upload(raw: bytes, bank: BankName) -> TextIO:
         ) from exc
 
 
+def collision(exc: IntegrityError, code: ErrorCode, detail: str) -> ImportRejected:
+    """The rejection for an integrity error during an import.
+
+    A unique violation is a concurrent write the next attempt can get past, so it is the
+    transient `code`. Any other violation is the same on every attempt, so it fails for good
+    as an internal error, logged without any value of the file."""
+    if sqlstate(exc) == UNIQUE_VIOLATION:
+        return ImportRejected(HTTPStatus.CONFLICT, code, detail, transient=True)
+    log_unexpected(logger, "import hit an integrity violation", exc)
+    return ImportRejected(HTTPStatus.INTERNAL_SERVER_ERROR, ErrorCode.INTERNAL, INTERNAL_MESSAGE)
+
+
+PDF_MAGIC = b"%PDF-"
+
+
 async def check_upload(session: AsyncSession, account: Account, raw: bytes) -> ImportResult | None:
     """What an upload can be answered from stored data alone, before any job is made.
 
     Returns the `already_imported` result for a file stored as a live batch, raises a
-    rejection for a voided file or undecodable bytes, and returns None when the file
-    needs importing."""
+    rejection for a voided file, for undecodable bytes (a CSV) or for a file that does not
+    start like a PDF (a statement), and returns None when the file needs importing."""
     stored = await stored_batch_result(session, account, hashlib.sha256(raw).hexdigest())
     if stored is not None:
         return stored
-    decode_upload(raw, BankName(account.bank_name))
+    bank = BankName(account.bank_name)
+    if bank is BankName.ICS:
+        if not raw.startswith(PDF_MAGIC):
+            raise ImportRejected(
+                HTTPStatus.UNPROCESSABLE_ENTITY,
+                ErrorCode.STATEMENT_FORMAT,
+                "An ICS account takes a statement PDF; this file is not a PDF",
+            )
+        return None
+    decode_upload(raw, bank)
     return None
 
 
@@ -181,12 +236,7 @@ async def import_csv(
     try:
         await session.flush()
     except IntegrityError as exc:
-        raise ImportRejected(
-            HTTPStatus.CONFLICT,
-            ErrorCode.IMPORT_BUSY,
-            "This file is already being imported.",
-            transient=True,
-        ) from exc
+        raise collision(exc, ErrorCode.IMPORT_BUSY, "This file is already being imported.") from exc
 
     before = await chain_breaks(session, account.id)
     try:
@@ -200,12 +250,11 @@ async def import_csv(
             HTTPStatus.UNPROCESSABLE_ENTITY, ErrorCode.CSV_FORMAT, str(exc)
         ) from exc
     except IntegrityError as exc:
-        raise ImportRejected(
-            HTTPStatus.CONFLICT,
+        raise collision(
+            exc,
             ErrorCode.IMPORT_CHANGED,
             "A row in this file collided with a transaction written during the "
             "import. Nothing was imported; retry the upload.",
-            transient=True,
         ) from exc
     if summary.rows_read == 0:
         raise ImportRejected(
@@ -241,6 +290,10 @@ async def import_csv(
     batch.cosmetic_matches = summary.cosmetic
     batch.real_disagreements = len(summary.disagreements)
     categorized = await apply_rules(session, import_batch_id=batch.id)
+    imported = await session.scalars(
+        select(Transaction.id).where(Transaction.import_batch_id == batch.id)
+    )
+    transfers_matched = await match_card_payments(session, imported.all())
     return ImportResult(
         account_id=account.id,
         rows_read=batch.rows_read,
@@ -254,4 +307,6 @@ async def import_csv(
         real_disagreements=batch.real_disagreements,
         disagreements=list(summary.disagreements),
         categorized=categorized,
+        transfers_matched=transfers_matched,
+        unmatched_card_payment_count=len(await unmatched_card_payments(session)),
     )

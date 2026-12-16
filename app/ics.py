@@ -62,7 +62,6 @@ _FOREIGN_ROW = re.compile(
 )
 _PLAIN_ROW = re.compile(rf"{_DATES}(?P<description>.+?) (?P<euros>{_EUROS}) (?P<side>Af|Bij)")
 _ENDS_WITH_AMOUNT = re.compile(rf"{_EUROS} (?:Af|Bij)$")
-_CARRIED = re.compile(r"\bVORIG SALDO\b", re.IGNORECASE)
 
 
 class Check(StrEnum):
@@ -109,18 +108,17 @@ class Statement:
     payments_cents: int
     spending_cents: int
     new_balance_cents: int
-    carried_cents: int
-    """The sum of the `VORIG SALDO` rows, which count toward `payments_cents`."""
     rows: tuple[ParsedRow, ...]
 
 
 def extract_lines(pdf: bytes) -> list[str]:
     """One entry per non-blank text line of the PDF, in page order, otherwise unchanged.
 
-    Raises `StatementFormatError(Check.UNREADABLE)` for bytes pdfium cannot read."""
+    Raises `StatementFormatError(Check.UNREADABLE)` for bytes pdfium cannot read, whatever
+    pdfium raises: a hostile file can fail in ways `PdfiumError` does not cover."""
     try:
         return _extract_lines(pdf)
-    except pdfium.PdfiumError:
+    except Exception:
         pass
     # Raised outside the `except`, so the error has no `__context__` holding the original.
     raise StatementFormatError(Check.UNREADABLE)
@@ -240,7 +238,6 @@ def _parse(lines: Sequence[str], cursor: _Cursor) -> Statement:
     pending: _Foreign | None = None
     pairing_failure: int | None = None
     unrecognized: int | None = None
-    carried = 0
     card: str | None = None
     for index, line in enumerate(text):
         line_no = cursor.line_no = index + 1
@@ -276,25 +273,22 @@ def _parse(lines: Sequence[str], cursor: _Cursor) -> Statement:
                 line_no, _cents(row["foreign"]), _cents(row["euros"]), row["currency"]
             )
             foreign_rows.append(pending)
-        if _CARRIED.search(row["description"]):
-            carried += amount
-        else:
-            booked_on = _resolve_date(int(row["day2"]), _month(row["month2"]), statement_date)
-            rows.append(
-                ParsedRow(
-                    booked_on=booked_on,
-                    amount_cents=amount,
-                    balance_after_cents=None,
-                    description=row["description"],
-                    raw_description=row["description"],
-                    balance_before_cents=None,
-                    line_no=line_no,
-                    transacted_on=_resolve_transacted(
-                        int(row["day1"]), _month(row["month1"]), booked_on
-                    ),
-                    card_identifier=card,
-                )
+        booked_on = _resolve_date(int(row["day2"]), _month(row["month2"]), statement_date)
+        rows.append(
+            ParsedRow(
+                booked_on=booked_on,
+                amount_cents=amount,
+                balance_after_cents=None,
+                description=row["description"],
+                raw_description=row["description"],
+                balance_before_cents=None,
+                line_no=line_no,
+                transacted_on=_resolve_transacted(
+                    int(row["day1"]), _month(row["month1"]), booked_on
+                ),
+                card_identifier=card,
             )
+        )
     cursor.line_no = None
     if pending is not None:
         pairing_failure = pairing_failure or pending.line_no
@@ -315,7 +309,7 @@ def _parse(lines: Sequence[str], cursor: _Cursor) -> Statement:
             raise StatementFormatError(Check.DATES, parsed.line_no)
     if sum(-row.amount_cents for row in rows if row.amount_cents < 0) != spending:
         raise StatementFormatError(Check.SPENDING)
-    if sum(row.amount_cents for row in rows if row.amount_cents > 0) + carried != payments:
+    if sum(row.amount_cents for row in rows if row.amount_cents > 0) != payments:
         raise StatementFormatError(Check.PAYMENTS)
     if previous + payments - spending != new:
         raise StatementFormatError(Check.BALANCE)
@@ -327,17 +321,25 @@ def _parse(lines: Sequence[str], cursor: _Cursor) -> Statement:
         payments_cents=payments,
         spending_cents=spending,
         new_balance_cents=new,
-        carried_cents=carried,
         rows=tuple(rows),
     )
 
 
 def _find_header(text: list[str]) -> tuple[date, int]:
-    """The statement date and volgnummer, from the line after the first label row."""
+    """The statement date and volgnummer, from the line after the first label row.
+
+    The volgnummer restarts at 1 each January and December's is 12, so one outside 1 to 12
+    fails the header check: the statement's place in the sequence depends on it."""
     for index, line in enumerate(text[:-1]):
         if _HEADER_LABEL.search(line) and (found := _HEADER_VALUE.fullmatch(text[index + 1])):
-            parsed = date(int(found["year"]), _month(found["month"]), int(found["day"]))
-            return parsed, int(found["volgnummer"])
+            try:
+                parsed = date(int(found["year"]), _month(found["month"]), int(found["day"]))
+            except ValueError:
+                break
+            volgnummer = int(found["volgnummer"])
+            if not 1 <= volgnummer <= 12:
+                break
+            return parsed, volgnummer
     raise StatementFormatError(Check.HEADER)
 
 

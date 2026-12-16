@@ -8,6 +8,7 @@ from unittest.mock import ANY
 
 import pytest
 from httpx import AsyncClient
+from psycopg.errors import UniqueViolation
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -478,6 +479,9 @@ async def test_import_endpoint_inserts_rows(client: AsyncClient, session: AsyncS
         "real_disagreements": 0,
         "disagreements": [],
         "categorized": 0,
+        "volgnummer": None,
+        "transfers_matched": 0,
+        "unmatched_card_payment_count": 0,
     }
 
     count = await session.scalar(
@@ -508,6 +512,9 @@ async def test_import_endpoint_is_idempotent(client: AsyncClient, session: Async
         "real_disagreements": 0,
         "disagreements": None,
         "categorized": 0,
+        "volgnummer": None,
+        "transfers_matched": 0,
+        "unmatched_card_payment_count": 0,
     }
 
     count = await session.scalar(
@@ -738,7 +745,7 @@ async def test_import_integrity_error_is_409(client: AsyncClient, session: Async
     account_id = account.id
 
     async def collide(*args: object, **kwargs: object) -> ImportSummary:
-        raise IntegrityError("INSERT", {}, Exception("duplicate key"))
+        raise IntegrityError("INSERT", {}, UniqueViolation())
 
     response = await upload_and_run(
         client,

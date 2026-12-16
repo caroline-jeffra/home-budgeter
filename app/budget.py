@@ -1,6 +1,6 @@
 """Budget periods: lookups, lifecycle rules and the totals a period reports."""
 
-from datetime import date
+from datetime import date, timedelta
 
 from fastapi import status
 from sqlalchemy import (
@@ -21,7 +21,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
+from app.card_payments import unmatched_card_payments
 from app.categories import read_for_use, require_active
 from app.errors import (
     AllocationImbalanceDetails,
@@ -32,11 +34,15 @@ from app.errors import (
     not_found,
 )
 from app.models import (
+    Account,
+    BankName,
     BudgetAllocation,
     BudgetPeriod,
     Category,
     CategoryKind,
+    ImportBatch,
     PeriodState,
+    Statement,
     Transaction,
     TransactionSplit,
     TransferMatch,
@@ -50,6 +56,7 @@ from app.schemas import (
     EnvelopeStatus,
     IncomeStatus,
     UncategorizedStatus,
+    UnmatchedCardPayment,
 )
 
 
@@ -345,6 +352,82 @@ def _cents(column: SQLColumnExpression[int]) -> ColumnElement[int]:
     return func.coalesce(func.sum(column), 0).cast(BigInteger)
 
 
+COVERED_DAYS = 7
+"""How many days after a month ends a covering statement is final without its successor."""
+
+
+async def is_provisional(session: AsyncSession, key: str) -> bool:
+    """Whether a card statement covering the month may still be missing.
+
+    Each ICS account with a live statement (one whose batch is not voided) has a covering
+    statement: its earliest live statement dated after the month's last day. The account is
+    final when that statement is dated at least 7 days after the month's end or the next
+    statement is stored, and the previous statement is stored (by month index, so December
+    and the next January are neighbours) or this one opened at a balance
+    of zero, which marks the account's first. An account with no covering statement is not
+    final, so every doubt reads as provisional. An account with no live statement is ignored,
+    and a month with no such account is never provisional. One query over the ICS accounts."""
+    _, following = _month_bounds(key)
+    last_day = following - timedelta(days=1)
+    live = (
+        select(
+            Statement.account_id,
+            Statement.month_index,
+            Statement.statement_date,
+            Statement.previous_balance_cents,
+        )
+        .join(ImportBatch, ImportBatch.id == Statement.import_batch_id)
+        .where(ImportBatch.voided_at.is_(None))
+        .cte("live")
+    )
+    covering = (
+        select(live)
+        .where(live.c.statement_date > last_day)
+        .distinct(live.c.account_id)
+        .order_by(live.c.account_id, live.c.statement_date, live.c.month_index)
+        .cte("covering")
+    )
+    before, after = aliased(live), aliased(live)
+    rows = (
+        await session.execute(
+            select(
+                covering.c.statement_date,
+                covering.c.previous_balance_cents,
+                before.c.month_index.is_not(None),
+                after.c.month_index.is_not(None),
+            )
+            .select_from(Account)
+            .outerjoin(covering, covering.c.account_id == Account.id)
+            .outerjoin(
+                before,
+                and_(
+                    before.c.account_id == Account.id,
+                    before.c.month_index == covering.c.month_index - 1,
+                ),
+            )
+            .outerjoin(
+                after,
+                and_(
+                    after.c.account_id == Account.id,
+                    after.c.month_index == covering.c.month_index + 1,
+                ),
+            )
+            .where(
+                Account.bank_name == BankName.ICS,
+                select(live.c.account_id).where(live.c.account_id == Account.id).exists(),
+            )
+        )
+    ).all()
+    for covered_on, previous_cents, has_before, has_after in rows:
+        if covered_on is None:
+            return True
+        settled = (covered_on - last_day).days >= COVERED_DAYS or has_after
+        continues = has_before or previous_cents == 0
+        if not (settled and continues):
+            return True
+    return False
+
+
 async def period_status(session: AsyncSession, key: str) -> BudgetStatus:
     """How a month stands: allocated, spent and variance per envelope, income and the rest.
 
@@ -356,6 +439,8 @@ async def period_status(session: AsyncSession, key: str) -> BudgetStatus:
     rows with a remainder split, summed over those splits. Computed in SQL on every call, in
     any state."""
     period = await get_period(session, key)
+    first_day, following = _month_bounds(period.period)
+    last_day = following - timedelta(days=1)
     month = in_month(period.period)
     excluded = or_(
         (Category.kind == CategoryKind.TRANSFER).is_(True),
@@ -443,4 +528,16 @@ async def period_status(session: AsyncSession, key: str) -> BudgetStatus:
         excluded_transfer_rows=excluded_rows,
         allocated_total_cents=total,
         balanced=total == period.expected_income_cents,
+        provisional=await is_provisional(session, period.period),
+        unmatched_card_payments=[
+            UnmatchedCardPayment(
+                transaction_id=row.id,
+                account_id=row.account_id,
+                booked_on=row.booked_on,
+                amount_cents=row.amount_cents,
+            )
+            for row in await unmatched_card_payments(
+                session, transacted_between=(first_day, last_day)
+            )
+        ],
     )

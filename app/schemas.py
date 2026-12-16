@@ -333,8 +333,24 @@ class UncategorizedStatus(BaseModel):
     outflow_cents: int
 
 
+class UnmatchedCardPayment(BaseModel):
+    """An ABN AMRO payment to ICS that is on no transfer match."""
+
+    transaction_id: Id
+    account_id: Id
+    booked_on: date
+    amount_cents: int
+
+
 class BudgetStatus(BaseModel):
-    """How a month stands, computed from its transactions by transaction date."""
+    """How a month stands, computed from its transactions by transaction date.
+
+    `provisional` is true while a card statement that covers the month's spending may still be
+    missing: for an ICS account with a statement, the month is provisional until the first
+    statement dated after it is stored, is either at least 7 days after the month's end or
+    followed by the next statement, and follows a stored statement or is the account's first.
+    A month with no such account is never provisional. `unmatched_card_payments` lists the
+    month's ABN AMRO payments to ICS, by transaction date, that are on no transfer match."""
 
     period: str
     state: PeriodState
@@ -344,10 +360,18 @@ class BudgetStatus(BaseModel):
     excluded_transfer_rows: int
     allocated_total_cents: int
     balanced: bool
+    provisional: bool
+    unmatched_card_payments: list[UnmatchedCardPayment]
 
 
 class ImportResult(BaseModel):
-    """The outcome of a CSV import."""
+    """The outcome of a CSV or statement import.
+
+    `volgnummer` is the statement's sequence number, null for a CSV. `transfers_matched` counts
+    the ICS payments this import matched as transfers, and `unmatched_card_payment_count` the
+    ABN AMRO payments to ICS still unmatched after it, counted now even on an
+    `already_imported` result. For a statement, `gaps_opened` and `gaps_closed` are null and
+    `disagreements` is empty: its rows carry no running balance."""
 
     account_id: Id
     rows_read: int
@@ -361,6 +385,9 @@ class ImportResult(BaseModel):
     real_disagreements: int
     disagreements: list[Disagreement] | None
     categorized: int
+    volgnummer: int | None = None
+    transfers_matched: int = 0
+    unmatched_card_payment_count: int = 0
 
 
 class ImportJobError(BaseModel):
