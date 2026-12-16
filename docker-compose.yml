@@ -36,13 +36,17 @@ services:
     command: ["python", "-m", "app.worker"]
     stop_grace_period: 60s
 
+  # Caddy serves the built frontend and proxies the API. The image is built from
+  # frontend/Dockerfile with the repo root as its context.
   caddy:
-    image: caddy:2
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    image: home-budgeter-caddy:latest
     ports:
       - "80:80"
       - "443:443"
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
