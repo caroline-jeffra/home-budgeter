@@ -33,7 +33,7 @@ from tests.real_commits import RealDb
 from tests.test_ingest import HEADER
 
 DAY = date(2026, 1, 15)
-PAYMENT_WORDING = "SEPA Incasso International Card Services BV"
+PAYMENT_WORDING = "SEPA Incasso INT CARD SERVICES"
 ICS_WORDING = "IDEAL BETALING, DANK U"
 WAIT = 10
 

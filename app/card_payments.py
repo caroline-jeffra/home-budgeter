@@ -19,8 +19,9 @@ from app.matches import create_match
 from app.models import Account, BankName, Transaction, TransferMatchRow
 from app.schemas import TransferMatchCreate
 
-ABN_PAYMENT_PATTERNS = ("international card services",)
-"""What an ABN AMRO row's text holds when it pays the card, after whitespace and case folding."""
+ABN_PAYMENT_PATTERNS = ("int card services", "international card services")
+"""What an ABN AMRO row's text holds when it pays the card, after whitespace and case folding.
+Real exports name the payee "INT CARD SERVICES"."""
 ICS_PAYMENT_PATTERNS = ("vorig saldo", "betaling, dank u")
 """What an ICS statement's payment rows say, after whitespace and case folding. On real
 statements the monthly collection reads "GEINCASSEERD VORIG SALDO" and an iDEAL top-up "IDEAL
