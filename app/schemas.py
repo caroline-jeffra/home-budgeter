@@ -31,8 +31,6 @@ Id = Annotated[int, Field(ge=1, le=MAX_ID)]
 Cents = Annotated[int, Field(ge=-MAX_CENTS, le=MAX_CENTS)]
 """An amount in cents that fits the database's bigint columns."""
 
-from app.models import BankName
-
 
 class AccountCreate(BaseModel):
     """Fields accepted when creating an account."""
