@@ -8,3 +8,11 @@ __pycache__/
 .ruff_cache/
 .DS_Store
 docker-compose.override.yml
+.env.tmp.*
+.env.test.tmp.*
+docker-compose.override.tmp.*
+*.csv
+*.pem
+!tests/**/*.csv
+exports/
+scripts/extractor-report.txt

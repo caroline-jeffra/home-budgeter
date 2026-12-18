@@ -12,6 +12,9 @@ jobs:
         services:
             postgres:
                 image: postgres:16
+                credentials:
+                    username: ${{ vars.DOCKERHUB_USERNAME }}
+                    password: ${{ secrets.DOCKERHUB_TOKEN }}
                 env:
                     POSTGRES_USER: budget
                     POSTGRES_PASSWORD: budget
@@ -49,10 +52,50 @@ jobs:
                 # tests, which read settings.api_token rather than a literal.
                 API_TOKEN: ci-dummy-token
 
+    frontend:
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: frontend
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-node@v4
+              with:
+                node-version-file: frontend/.nvmrc
+                cache: npm
+                cache-dependency-path: frontend/package-lock.json
+            - run: npm ci
+            - run: npm run check:types
+            - run: npm run typecheck
+            - run: npm test
+            - run: npm run build
+            - name: Check the Dockerfile's Node version matches .nvmrc
+              run: |
+                nvmrc=$(tr -d '[:space:]' < .nvmrc)
+                dockerfile=$(sed -n 's/^ARG NODE_VERSION=//p' Dockerfile)
+                [ -n "$nvmrc" ] && [ "$nvmrc" = "$dockerfile" ] || { echo "FAIL: .nvmrc is '$nvmrc' but the Dockerfile's NODE_VERSION default is '$dockerfile'"; exit 1; }
+            # The same command the server runs, so a Docker failure shows up here and not on deploy.
+            - name: Build the Caddy image and validate its Caddyfile
+              working-directory: .
+              run: |
+                docker compose build caddy
+                docker run --rm home-budgeter-caddy:latest caddy validate --config /etc/caddy/Caddyfile
+                docker run --rm -e SITE_ADDRESS=http://:8080 home-budgeter-caddy:latest caddy validate --config /etc/caddy/Caddyfile
+              env:
+                # Compose interpolates these for every service; the values are irrelevant to a Caddy build.
+                POSTGRES_PASSWORD: ci-dummy
+                API_TOKEN: ci-dummy-token
+
     deploy:
         needs: test
         if: vars.DEPLOY_ENABLED == 'true' && (github.ref == 'refs/heads/main')
         runs-on: ubuntu-latest
+        # One deploy at a time: two merges in quick succession share the checkout and the
+        # Docker daemon. A queued deploy waits rather than cancelling the one in progress.
+        concurrency:
+            group: deploy
+            cancel-in-progress: false
         steps:
           - uses: appleboy/ssh-action@v1
             env:
@@ -63,6 +106,8 @@ jobs:
                 host: ${{ secrets.DEPLOY_HOST }}
                 username: deploy
                 key: ${{ secrets.DEPLOY_SSH_KEY }}
+                # The server builds the frontend (npm ci, Vite) as well as the backend image.
+                command_timeout: 25m
                 script: |
                     set -euo pipefail
                     cd /srv/home-budgeter
@@ -73,16 +118,37 @@ jobs:
                     docker image prune -f
                     [ -n "$BASE_URL" ] || { echo "FAIL: BASE_URL is empty - is the repo variable set?"; exit 1; }
                     code=""
+                    home=""
+                    page=$(mktemp)
+                    trap 'rm -f "$page"' EXIT
                     for i in $(seq 1 30); do
-                        code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE_URL/health") && [ "$code" = "200" ] && break
-                        echo "health: $code (attempt $i)"; sleep 2
+                        code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE_URL/health") || code=000
+                        home=$(curl -s -o "$page" -w '%{http_code} %{content_type}' "$BASE_URL/") || home=000
+                        if [ "$code" = "200" ]; then
+                            case "$home" in "200 text/html"*) grep -q 'id="root"' "$page" && break;; esac
+                        fi
+                        echo "gate: /health $code, / '$home' (attempt $i)"; sleep 2
                     done
                     [ "$code" = "200" ] || { echo "FAIL: /health never returned 200"; exit 1; }
+                    case "$home" in "200 text/html"*) grep -q 'id="root"' "$page" || { echo "FAIL: / is HTML but has no id=\"root\""; exit 1; };; *) echo "FAIL: / gave '$home', want 200 text/html"; exit 1;; esac
 
-                    code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE_URL/accounts")
-                    [ "$code" = "401" ] || { echo "FAIL: unauthenticated /accounts gave $code, want 401"; exit 1; }
+                    code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE_URL/v1/accounts")
+                    [ "$code" = "401" ] || { echo "FAIL: unauthenticated /v1/accounts gave $code, want 401"; exit 1; }
 
-                    code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $API_TOKEN" "$BASE_URL/accounts")
-                    [ "$code" = "200" ] || { echo "FAIL: authenticated /accounts gave $code, want 200"; exit 1; }
+                    code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $API_TOKEN" "$BASE_URL/v1/accounts")
+                    [ "$code" = "200" ] || { echo "FAIL: authenticated /v1/accounts gave $code, want 200"; exit 1; }
 
-                    echo "gate: all three checks passed"
+                    # Without a worker, accepted uploads would sit queued with no error anywhere.
+                    sleep 5
+                    worker=$(docker compose ps -q worker)
+                    [ -n "$worker" ] || { echo "FAIL: the worker service has no container"; exit 1; }
+                    state=$(docker inspect --format '{{.State.Status}} {{.RestartCount}}' "$worker")
+                    [ "$state" = "running 0" ] || { echo "FAIL: worker is '$state', want 'running 0'"; docker compose logs --tail 20 worker; exit 1; }
+
+                    # The gate passed, so this build is the one to roll back to. A build that never
+                    # got here is never tagged, and the prune below only removes dangling images.
+                    docker tag home-budgeter-caddy:latest home-budgeter-caddy:last-good
+                    # Housekeeping after a passed gate must not turn the deploy red.
+                    docker builder prune -f --keep-storage 5GB || echo "WARN: build cache prune failed"
+
+                    echo "gate: all five checks passed"

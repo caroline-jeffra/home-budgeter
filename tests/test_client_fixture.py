@@ -23,7 +23,7 @@ async def session_probe(
     return {"count": count or 0}
 
 
-app.include_router(probe_router)
+app.include_router(probe_router, prefix="/v1")
 
 
 async def test_client_shares_the_test_session(client: AsyncClient, session: AsyncSession) -> None:
@@ -49,4 +49,4 @@ def test_no_override_leaks_between_tests() -> None:
 def test_endpoints_are_registered_on_the_app() -> None:
     """Both resources are mounted and reachable on the app."""
     paths = set(app.openapi()["paths"])
-    assert {"/accounts", "/categories"} <= paths
+    assert {"/v1/accounts", "/v1/categories", "/health"} <= paths
