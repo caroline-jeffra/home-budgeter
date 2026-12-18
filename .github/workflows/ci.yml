@@ -89,7 +89,7 @@ jobs:
 
     deploy:
         needs: [test, frontend]
-        if: github.ref == 'refs/heads/main'
+        if: vars.DEPLOY_ENABLED == 'true' && (github.ref == 'refs/heads/main')
         runs-on: ubuntu-latest
         # One deploy at a time: two merges in quick succession share the checkout and the
         # Docker daemon. A queued deploy waits rather than cancelling the one in progress.
